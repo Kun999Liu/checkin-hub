@@ -49,11 +49,11 @@ export const api = {
   }),
   logout: () => request<unknown>('/api/session', { method: 'DELETE' }),
   getDashboard: () => request<Dashboard>('/api/dashboard'),
-  createSite: (input: SiteInput) => request<Site>('/api/sites', {
+  createSite: (input: SiteInput) => request<{ id: string }>('/api/sites', {
     method: 'POST',
     body: JSON.stringify(input),
   }),
-  updateSite: (id: string, input: Partial<SiteInput & Pick<Site, 'enabled' | 'autoEnabled'>>) => request<Site>(`/api/sites/${encodeURIComponent(id)}`, {
+  updateSite: (id: string, input: Partial<SiteInput & Pick<Site, 'enabled' | 'autoEnabled'>>) => request<{ id: string }>(`/api/sites/${encodeURIComponent(id)}`, {
     method: 'PUT',
     body: JSON.stringify(input),
   }),

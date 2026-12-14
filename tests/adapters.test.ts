@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { executeAdapter } from '../src/worker/adapters.ts';
 import type { Credential, Requester, SiteRow } from '../src/worker/types.ts';
+import type { CheckinConfig } from '../src/shared/checkin.ts';
 
 const token: Credential = { kind: 'bearer', value: 'private-access-token' };
 const account: Credential = { kind: 'password', value: '', username: 'account', password: 'private-password' };
@@ -36,6 +37,92 @@ function mockRequests(responses: Array<Response | Error>) {
 function envelope(data: unknown) {
   return { code: 0, data };
 }
+
+function configuredSite(config: CheckinConfig, url = 'https://example.com'): SiteRow {
+  return { ...site(), url, adapter: config.protocol === 'agentrouter' ? 'agentrouter' : 'http',
+    mode: config.protocol === 'agentrouter' ? 'login' : 'checkin', checkin_config: JSON.stringify(config) };
+}
+
+test('newly configured public domains use their selected protocol, not a domain fallback', async () => {
+  for (const [protocol, status, claim, expectedPath] of [
+    ['sub2api', { claimed_today: false }, { status: { claimed_today: true } }, '/api/v1/user/checkin'],
+    ['omniai', { checked_in: false }, { amount: 12 }, '/api/checkin'],
+    ['casa', { checked_in: false }, { checked_in: true }, '/api/v1/redeem/checkin'],
+  ] as const) {
+    const mock = mockRequests([json(envelope(status)), json(envelope(claim))]);
+    const result = await executeAdapter(configuredSite({ protocol }), token, mock.request);
+    assert.equal(result.status, 'success');
+    assert.equal(mock.calls[1].url, `https://example.com${expectedPath}`);
+    assert.ok(mock.calls.every((call) => call.init.redirect === 'error'));
+  }
+});
+
+test('New API supports Bearer or Cookie with the configured user ID and explicit success', async () => {
+  for (const credential of [token, { kind: 'cookie' as const, value: 'session=private' }]) {
+    const mock = mockRequests([json({ success: true, message: '签到成功', data: { quota: 100 } })]);
+    assert.equal((await executeAdapter(configuredSite({ protocol: 'newapi' }), { ...credential, userId: '123' }, mock.request)).status, 'success');
+    assert.equal(mock.calls[0].url, 'https://example.com/api/user/checkin');
+    assert.equal(mock.calls[0].init.method, 'POST');
+    const headers = new Headers(mock.calls[0].init.headers);
+    assert.equal(headers.get('new-api-user'), '123');
+    assert.equal(headers.get(credential.kind === 'bearer' ? 'authorization' : 'cookie'), credential.kind === 'bearer' ? `Bearer ${credential.value}` : credential.value);
+    assert.equal(headers.get(credential.kind === 'bearer' ? 'cookie' : 'authorization'), null);
+  }
+  for (const [response, expected] of [
+    [{ success: false, message: '今日已签到' }, 'already'],
+    [{ success: false, message: '尚未签到' }, 'failed'],
+    [{ success: 'true' }, 'failed'],
+  ] as const) {
+    const mock = mockRequests([json(response)]);
+    assert.equal((await executeAdapter(configuredSite({ protocol: 'newapi' }), token, mock.request)).status, expected);
+  }
+});
+
+test('custom checkins send the configured request and require a strictly matching JSON value', async () => {
+  const config: CheckinConfig = { protocol: 'custom', path: '/rewards/claim?daily=1', method: 'POST', body: '{"day":"today"}', successPath: 'data.claimed', successValue: true };
+  const mock = mockRequests([json({ data: { claimed: true } })]);
+  assert.equal((await executeAdapter(configuredSite(config), token, mock.request)).status, 'success');
+  assert.equal(mock.calls[0].url, 'https://example.com/rewards/claim?daily=1');
+  assert.equal(mock.calls[0].init.body, config.body);
+  assert.equal(new Headers(mock.calls[0].init.headers).get('content-type'), 'application/json');
+  for (const body of [{ data: { claimed: 'true' } }, { data: {} }, { success: true }]) {
+    const bad = mockRequests([json(body)]);
+    assert.equal((await executeAdapter(configuredSite(config), token, bad.request)).status, 'failed');
+  }
+  const get = mockRequests([json({ code: 0 })]);
+  assert.equal((await executeAdapter(configuredSite({ protocol: 'custom', path: '/checkin', method: 'GET', successPath: 'code', successValue: 0 }), token, get.request)).status, 'success');
+  assert.equal(get.calls[0].init.method, 'GET');
+  assert.equal(get.calls[0].init.body, undefined);
+});
+
+test('configured adapters reject malformed or cross-origin configuration before sending credentials', async () => {
+  const mock = mockRequests([]);
+  const config: CheckinConfig = { protocol: 'custom', path: '//evil.example/claim', method: 'POST', successPath: 'success', successValue: true };
+  for (const target of [
+    configuredSite(config),
+    configuredSite({ ...config, path: '/claim', successPath: '__proto__.success' }),
+    configuredSite({ protocol: 'newapi' }, 'https://127.0.0.1'),
+    configuredSite({ protocol: 'newapi' }, 'https://localhost'),
+    { ...configuredSite({ protocol: 'newapi' }), checkin_config: '{invalid' },
+  ]) {
+    assert.equal((await executeAdapter(target, token, mock.request)).status, 'needs_action');
+  }
+  assert.equal(mock.calls.length, 0);
+});
+
+test('custom requests handle expired authorization, interactive verification and redirects without success', async () => {
+  for (const [response, status] of [
+    [json({ error: 'unauthorized' }, 401), 'needs_auth'],
+    [new Response('<html>challenge</html>', { status: 403, headers: { 'Content-Type': 'text/html' } }), 'needs_action'],
+    [json({ success: true }, 500), 'failed'],
+    [new Response(null, { status: 302, headers: { Location: 'https://evil.example' } }), 'failed'],
+  ] as const) {
+    const mock = mockRequests([response]);
+    const result = await executeAdapter(configuredSite({ protocol: 'custom', path: '/claim', method: 'POST', successPath: 'success', successValue: true }), token, mock.request);
+    assert.equal(result.status, status);
+    assert.equal(mock.calls[0].init.redirect, 'error');
+  }
+});
 
 test('Xingchi uses its console origin and confirms the returned claimed status', async () => {
   const mock = mockRequests([

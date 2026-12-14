@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { after, before, mock, test } from 'node:test';
 import { build } from 'esbuild';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { decryptCredential, encryptCredential } from '../src/worker/security.ts';
-import { runScheduled, runSite } from '../src/worker/runner.ts';
+import { runCheckins, runScheduled, runSite } from '../src/worker/runner.ts';
 import { localDay } from '../src/worker/sites.ts';
 import type { Env, SiteRow } from '../src/worker/types.ts';
+import worker from '../src/worker/index.ts';
 
 let runtime: Miniflare;
 let cookie = '';
@@ -19,12 +20,15 @@ before(async () => {
     modules: true,
     script: bundle.outputFiles[0].text,
     compatibilityDate: '2026-06-01',
-    d1Databases: ['DB'],
+    d1Databases: ['DB', 'LEGACY_DB'],
     bindings: { ADMIN_PASSWORD: password, SESSION_SECRET: 's'.repeat(40), ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64') },
   }));
   const database = await runtime.getD1Database('DB');
-  const migration = await readFile('migrations/0001_initial.sql', 'utf8');
-  await database.batch(migration.split(';').map((sql) => sql.trim()).filter(Boolean).map((sql) => database.prepare(sql)));
+  const migrations = (await readdir('migrations')).filter((name) => name.endsWith('.sql')).sort();
+  for (const name of migrations) {
+    const migration = await readFile(`migrations/${name}`, 'utf8');
+    await database.batch(migration.split(';').map((sql) => sql.trim()).filter(Boolean).map((sql) => database.prepare(sql)));
+  }
 });
 
 after(async () => { await runtime?.dispose(); });
@@ -74,7 +78,7 @@ test('credentials are encrypted at rest and never returned by dashboard', async 
   assert.equal((await request('/api/sites/xingchi/credentials', 'PUT', { kind: 'cookie', value: 'session=bad' })).status, 400);
 });
 
-test('arbitrary sites are bookmarks and cannot receive saved authentication', async () => {
+test('unconfigured arbitrary sites stay bookmarks until a check-in protocol is selected', async () => {
   assert.equal((await request('/api/sites', 'POST', { name: 'unsafe', url: 'https://xingchiapi.com.evil.example', mode: 'checkin' })).status, 400);
   assert.equal((await request('/api/sites', 'POST', { name: 'bad', url: 'javascript:alert(1)', mode: 'bookmark' })).status, 400);
   const created = await request('/api/sites', 'POST', { name: '示例', url: 'https://example.com', mode: 'bookmark' });
@@ -223,4 +227,230 @@ test('scheduled runs respect Shanghai hour, opt-in, failed manual attempts and d
   } finally {
     upstream.mock.restore();
   }
+});
+
+test('configured public sites accept encrypted authentication and join manual check-ins', async () => {
+  const created = await request('/api/sites', 'POST', {
+    name: '新增签到站', url: 'https://console.example.com/dashboard', mode: 'checkin',
+    checkinConfig: { protocol: 'newapi' },
+  });
+  assert.equal(created.status, 201);
+  const { id }: any = await created.json();
+  const database = await runtime.getD1Database('DB');
+  try {
+    const missing: any = await (await request('/api/checkin', 'POST', { siteIds: [id] })).json();
+    assert.equal(missing.results[0].status, 'needs_auth');
+    const saved = await request(`/api/sites/${id}/credentials`, 'PUT', { kind: 'cookie', value: 'session=private-new-cookie', userId: '42' });
+    assert.equal(saved.status, 200);
+    const dashboard: any = await (await request('/api/dashboard')).json();
+    const added = dashboard.sites.find((site: any) => site.id === id);
+    assert.equal(added.url, 'https://console.example.com');
+    assert.equal(added.adapter, 'http');
+    assert.deepEqual(added.checkinConfig, { protocol: 'newapi' });
+    assert.equal(added.credentialConfigured, true);
+    assert.ok(!JSON.stringify(dashboard).includes('private-new-cookie'));
+    const row = await database.prepare('SELECT * FROM sites WHERE id = ?').bind(id).first<SiteRow>();
+    assert.ok(row?.credential && !row.credential.includes('private-new-cookie'));
+
+    const upstream = mock.method(globalThis, 'fetch', async (_input: unknown, init?: RequestInit) => {
+      assert.equal(new Headers(init?.headers).get('cookie'), 'session=private-new-cookie');
+      assert.equal(new Headers(init?.headers).get('new-api-user'), '42');
+      return Response.json({ success: true, data: { quota: 5 } });
+    });
+    try {
+      const result = await runCheckins({ DB: database, ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64') } as Env, 'manual', [id]);
+      assert.equal(result.results[0].status, 'success');
+      assert.equal(upstream.mock.callCount(), 1);
+    } finally {
+      upstream.mock.restore();
+    }
+  } finally {
+    await request(`/api/sites/${id}`, 'DELETE');
+  }
+});
+
+test('an existing bookmark can become a configured check-in site and ordinary edits retain authorization', async () => {
+  const created: any = await (await request('/api/sites', 'POST', { name: '已有收藏', url: 'https://saved.example.com', mode: 'bookmark' })).json();
+  const id = created.id;
+  const database = await runtime.getD1Database('DB');
+  try {
+    assert.equal((await request(`/api/sites/${id}`, 'PUT', { mode: 'checkin', checkinConfig: { protocol: 'sub2api' }, autoEnabled: true })).status, 200);
+    assert.equal((await request(`/api/sites/${id}/credentials`, 'PUT', { kind: 'bearer', value: 'upgrade-token', refreshToken: 'upgrade-refresh' })).status, 200);
+    const before = await database.prepare('SELECT * FROM sites WHERE id = ?').bind(id).first<SiteRow>();
+    assert.ok(before);
+    assert.equal((await request(`/api/sites/${id}`, 'PUT', { name: '已改名称', enabled: false })).status, 200);
+    const edited = await database.prepare('SELECT * FROM sites WHERE id = ?').bind(id).first<SiteRow>();
+    assert.equal(edited?.credential, before.credential);
+    assert.equal(edited?.checkin_config, before.checkin_config);
+    assert.equal(edited?.auto_enabled, 1);
+    assert.equal((await request(`/api/sites/${id}`, 'PUT', { checkinConfig: { protocol: 'omniai' } })).status, 200);
+    const changed = await database.prepare('SELECT * FROM sites WHERE id = ?').bind(id).first<SiteRow>();
+    assert.equal(changed?.credential, null);
+    assert.equal(changed?.has_refresh_token, 0);
+    assert.equal((await request(`/api/sites/${id}`, 'PUT', { mode: 'bookmark' })).status, 200);
+    const bookmark = await database.prepare('SELECT * FROM sites WHERE id = ?').bind(id).first<SiteRow>();
+    assert.equal(bookmark?.checkin_config, null);
+    assert.equal(bookmark?.adapter, 'none');
+    assert.equal(bookmark?.auto_enabled, 0);
+  } finally {
+    await request(`/api/sites/${id}`, 'DELETE');
+  }
+});
+
+test('invalid configured requests and incompatible credentials return validation errors', async () => {
+  for (const url of ['https://localhost', 'https://127.0.0.1', 'https://service.internal', 'https://example.com:8443']) {
+    assert.equal((await request('/api/sites', 'POST', { name: '无效地址', url, mode: 'checkin', checkinConfig: { protocol: 'newapi' } })).status, 400);
+  }
+  for (const checkinConfig of [
+    { protocol: 'unknown' },
+    { protocol: 'custom' },
+    { protocol: 'custom', path: '//elsewhere.example.com/claim', method: 'POST', successPath: 'success', successValue: true },
+    { protocol: 'custom', path: '/checkin', method: 'GET', body: '{}', successPath: 'success', successValue: true },
+    { protocol: 'agentrouter' },
+  ]) {
+    assert.equal((await request('/api/sites', 'POST', { name: '无效配置', url: 'https://config.example.com', mode: 'checkin', checkinConfig })).status, 400);
+  }
+  const created: any = await (await request('/api/sites', 'POST', {
+    name: '校验凭据', url: 'https://auth.example.com', mode: 'checkin', checkinConfig: { protocol: 'newapi' },
+  })).json();
+  try {
+    for (const credential of [
+      { kind: 'password', username: 'user', password: 'secret' },
+      { kind: 'bearer', value: 'Bearer ' },
+      { kind: 'bearer', value: 'value', userId: 'not-a-number' },
+      { kind: 'cookie', value: 'session=value\nheader=injected' },
+      { kind: 'bearer', value: 'value', refreshToken: 'unsupported' },
+    ]) {
+      assert.equal((await request(`/api/sites/${created.id}/credentials`, 'PUT', credential)).status, 400);
+    }
+  } finally {
+    await request(`/api/sites/${created.id}`, 'DELETE');
+  }
+});
+
+test('a protocol edit during token refresh prevents stale credential writeback', async () => {
+  const database = await runtime.getD1Database('DB');
+  const created: any = await (await request('/api/sites', 'POST', {
+    name: '配置并发', url: 'https://concurrent.example.com', mode: 'checkin', checkinConfig: { protocol: 'sub2api' },
+  })).json();
+  const id = created.id;
+  const env = { DB: database, ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64') } as Env;
+  await request(`/api/sites/${id}/credentials`, 'PUT', { kind: 'bearer', value: 'unchanged-token' });
+  const site = await database.prepare('SELECT * FROM sites WHERE id = ?').bind(id).first<SiteRow>();
+  assert.ok(site);
+  let release!: () => void;
+  let started!: () => void;
+  const paused = new Promise<void>((resolve) => { release = resolve; });
+  const entered = new Promise<void>((resolve) => { started = resolve; });
+  const execution = runSite(env, site, 'manual', async () => {
+    started();
+    await paused;
+    return { status: 'failed', message: '刷新后签到失败', credential: { kind: 'bearer', value: 'stale-rotated-token' } };
+  });
+  await entered;
+  try {
+    await database.prepare('UPDATE sites SET checkin_config = ? WHERE id = ?').bind(JSON.stringify({ protocol: 'omniai' }), id).run();
+    release();
+    await execution;
+    const row = await database.prepare('SELECT credential FROM sites WHERE id = ?').bind(id).first<{ credential: string }>();
+    assert.ok(row);
+    assert.equal((await decryptCredential(row.credential, id, env.ENCRYPTION_KEY)).value, 'unchanged-token');
+  } finally {
+    release();
+    await execution;
+    await request(`/api/sites/${id}`, 'DELETE');
+  }
+});
+
+test('a delayed credential clear cannot erase newer authorization or authorization for an edited target', async () => {
+  const database = await runtime.getD1Database('DB');
+  const created: any = await (await request('/api/sites', 'POST', {
+    name: '清除凭据并发', url: 'https://clear.example.com', mode: 'checkin', checkinConfig: { protocol: 'newapi' }, autoEnabled: true,
+  })).json();
+  const id = created.id;
+  try {
+    for (const changeTarget of [false, true]) {
+      assert.equal((await request(`/api/sites/${id}/credentials`, 'PUT', { kind: 'bearer', value: 'prior-token' })).status, 200);
+      let release!: () => void;
+      let started!: () => void;
+      const paused = new Promise<void>((resolve) => { release = resolve; });
+      const entered = new Promise<void>((resolve) => { started = resolve; });
+      const delayedDatabase = {
+        prepare(sql: string) {
+          const statement = database.prepare(sql);
+          if (!sql.startsWith('UPDATE sites SET credential = NULL')) return statement;
+          return {
+            bind(...values: unknown[]) {
+              const bound = statement.bind(...values);
+              return {
+                async run() {
+                  started();
+                  await paused;
+                  return bound.run();
+                },
+              };
+            },
+          };
+        },
+      } as unknown as D1Database;
+      const deletion = worker.fetch(new Request(`${origin}/api/sites/${id}/credentials`, {
+        method: 'DELETE', headers: { Cookie: cookie, Origin: origin },
+      }), {
+        DB: delayedDatabase,
+        ADMIN_PASSWORD: password,
+        SESSION_SECRET: 's'.repeat(40),
+        ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+      } as Env, {} as ExecutionContext);
+      await entered;
+      try {
+        if (changeTarget) {
+          assert.equal((await request(`/api/sites/${id}`, 'PUT', { url: 'https://changed.example.com' })).status, 200);
+        }
+        assert.equal((await request(`/api/sites/${id}/credentials`, 'PUT', { kind: 'bearer', value: 'newer-token' })).status, 200);
+        release();
+        const response = await deletion;
+        assert.equal(response.status, 409);
+        assert.match((await response.json() as { error: string }).error, /凭据刚刚发生变化/);
+        const saved = await database.prepare('SELECT credential, auto_enabled FROM sites WHERE id = ?').bind(id).first<{ credential: string; auto_enabled: number }>();
+        assert.ok(saved);
+        assert.equal((await decryptCredential(saved.credential, id, Buffer.alloc(32, 7).toString('base64'))).value, 'newer-token');
+        assert.equal(saved.auto_enabled, 1);
+      } finally {
+        release();
+        await deletion;
+      }
+    }
+    assert.equal((await request(`/api/sites/${id}/credentials`, 'DELETE')).status, 200);
+    const cleared = await database.prepare('SELECT credential, auto_enabled FROM sites WHERE id = ?').bind(id).first<{ credential: string | null; auto_enabled: number }>();
+    assert.deepEqual({ ...cleared }, { credential: null, auto_enabled: 0 });
+  } finally {
+    await request(`/api/sites/${id}`, 'DELETE');
+  }
+});
+
+test('the custom check-in migration preserves legacy site records, credentials, history and settings', async () => {
+  const database = await runtime.getD1Database('LEGACY_DB');
+  const initial = await readFile('migrations/0001_initial.sql', 'utf8');
+  await database.batch(initial.split(';').map((sql) => sql.trim()).filter(Boolean).map((sql) => database.prepare(sql)));
+  const encrypted = await encryptCredential({ kind: 'bearer', value: 'legacy-private-token' }, 'xingchi', Buffer.alloc(32, 7).toString('base64'));
+  await database.prepare('UPDATE sites SET credential = ?, credential_kind = ?, has_refresh_token = 1, user_id = ?, enabled = 0, auto_enabled = 1 WHERE id = ?')
+    .bind(encrypted, 'bearer', '42', 'xingchi').run();
+  await database.prepare('INSERT INTO sites(id,name,url,mode,adapter,created_at) VALUES (?,?,?,?,?,?)')
+    .bind('legacy-bookmark', '用户收藏', 'https://saved.example.com/path', 'bookmark', 'none', '2026-01-01T00:00:00Z').run();
+  await database.prepare('INSERT INTO runs(id,site_id,site_name,trigger,status,message,started_at,day) VALUES (?,?,?,?,?,?,?,?)')
+    .bind('legacy-run', 'xingchi', '星驰 API', 'manual', 'success', '历史记录', '2026-12-13T01:00:00Z', '2026-12-13').run();
+  await database.prepare('UPDATE settings SET auto_enabled = 1, daily_hour = 17 WHERE id = 1').run();
+  const before = await database.prepare('SELECT * FROM sites ORDER BY rowid').all();
+  const migration = await readFile('migrations/0002_custom_checkins.sql', 'utf8');
+  await database.batch(migration.split(';').map((sql) => sql.trim()).filter(Boolean).map((sql) => database.prepare(sql)));
+  const after = await database.prepare('SELECT * FROM sites ORDER BY rowid').all();
+  assert.deepEqual(after.results.map((row: any) => {
+    const { checkin_config, ...original } = row;
+    assert.equal(checkin_config, null);
+    return original;
+  }), before.results);
+  const run: any = await database.prepare('SELECT status FROM runs WHERE id = ?').bind('legacy-run').first();
+  assert.equal(run.status, 'success');
+  const settings: any = await database.prepare('SELECT auto_enabled, daily_hour FROM settings WHERE id = 1').first();
+  assert.deepEqual({ ...settings }, { auto_enabled: 1, daily_hour: 17 });
 });

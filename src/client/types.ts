@@ -1,5 +1,7 @@
+import type { CheckinConfig } from '../shared/checkin'
+
 export type SiteMode = 'checkin' | 'login' | 'bookmark'
-export type SiteAdapter = 'sub2api' | 'agentrouter' | 'none'
+export type SiteAdapter = 'sub2api' | 'agentrouter' | 'http' | 'none'
 export type SiteStatus = 'idle' | 'running' | 'success' | 'already' | 'failed' | 'needs_auth' | 'needs_action'
 export type TodayStatus = Exclude<SiteStatus, 'idle'> | null
 
@@ -9,6 +11,7 @@ export interface Site {
   url: string
   mode: SiteMode
   adapter: SiteAdapter
+  checkinConfig: CheckinConfig | null
   enabled: boolean
   autoEnabled: boolean
   credentialConfigured: boolean
@@ -66,4 +69,5 @@ export interface SiteInput {
   name: string
   url: string
   mode: SiteMode
+  checkinConfig?: CheckinConfig | null
 }

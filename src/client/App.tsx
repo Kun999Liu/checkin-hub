@@ -30,6 +30,7 @@ import {
   RunRow,
   SiteCard,
   SiteEditorModal,
+  siteProtocolLabel,
 } from './components'
 import type { CheckinResult, Dashboard, Session, Site, SiteInput } from './types'
 
@@ -218,7 +219,7 @@ function App() {
       const next = await api.getDashboard()
       setDashboard(next)
       if (!quiet) setAppError('')
-      return true
+      return next
     } catch (error) {
       if (isUnauthorized(error)) {
         setSession((current) => ({ authenticated: false, configured: current?.configured ?? true }))
@@ -385,11 +386,15 @@ function App() {
     setBusyAction('site-save')
     setAppError('')
     try {
-      if (editing) await api.updateSite(editing.id, input)
-      else await api.createSite(input)
+      const saved = editing ? await api.updateSite(editing.id, input) : await api.createSite(input)
       setDialog(null)
       showNotice(editing ? '网站信息已保存。' : '网站已添加。')
-      await refreshDashboard(true)
+      const next = await refreshDashboard(true)
+      const updatedSite = next && next.sites.find((item) => item.id === saved.id)
+      if (updatedSite && updatedSite.mode !== 'bookmark' && !updatedSite.credentialConfigured) {
+        setDialog({ type: 'credentials', site: updatedSite })
+        showNotice('网站已保存，请继续配置登录凭据。')
+      }
     } catch (error) {
       handleError(error)
       throw error
@@ -659,7 +664,7 @@ function App() {
                     <div className="automation-site-mark">{site.name.slice(0, 1).toUpperCase()}</div>
                     <div className="automation-site-copy">
                       <strong>{site.name}</strong>
-                      <span>{site.mode === 'login' ? '登录奖励' : '每日签到'} · {site.adapter === 'agentrouter' ? 'AgentRouter' : 'Sub2API'}</span>
+                      <span>{site.mode === 'login' ? '登录奖励' : '每日签到'} · {siteProtocolLabel(site)}</span>
                     </div>
                     <div className="automation-site-status">
                       {unavailable ? <span className="inline-warning">{!site.enabled ? '站点已停用' : needsPassword ? '请配置账户密码' : '请先配置凭据'}</span> : <span className="inline-ready"><CheckCheck size={13} /> 可自动运行</span>}

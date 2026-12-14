@@ -1,5 +1,5 @@
 import type { Env, RunRow, SiteRow } from './types';
-import { localDay } from './sites';
+import { localDay, readCheckinConfig } from './sites';
 
 export async function getSite(env: Env, id: string): Promise<SiteRow | null> {
   return env.DB.prepare('SELECT * FROM sites WHERE id = ?').bind(id).first<SiteRow>();
@@ -32,6 +32,7 @@ export async function getDashboard(env: Env) {
         url: site.url,
         mode: site.mode,
         adapter: site.adapter,
+        checkinConfig: readCheckinConfig(site.checkin_config),
         enabled: Boolean(site.enabled),
         autoEnabled: Boolean(site.auto_enabled),
         credentialConfigured: Boolean(site.credential),

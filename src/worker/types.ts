@@ -8,7 +8,7 @@ export interface Env {
 
 export type Status = 'idle' | 'running' | 'success' | 'already' | 'failed' | 'needs_auth' | 'needs_action';
 export type Mode = 'checkin' | 'login' | 'bookmark';
-export type Adapter = 'sub2api' | 'agentrouter' | 'none';
+export type Adapter = 'sub2api' | 'agentrouter' | 'http' | 'none';
 
 export interface SiteRow {
   id: string;
@@ -16,6 +16,7 @@ export interface SiteRow {
   url: string;
   mode: Mode;
   adapter: Adapter;
+  checkin_config?: string | null;
   enabled: number;
   auto_enabled: number;
   credential: string | null;

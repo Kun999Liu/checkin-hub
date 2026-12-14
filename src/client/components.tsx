@@ -19,7 +19,24 @@ import {
   X,
 } from 'lucide-react'
 import type { FormEvent, MouseEvent, ReactNode } from 'react'
+import { checkinConfigSchema, validatePublicSiteUrl } from '../shared/checkin'
+import type { CheckinConfig, CheckinProtocol } from '../shared/checkin'
 import type { Run, Site, SiteInput, SiteMode } from './types'
+
+const protocolLabels: Record<CheckinProtocol, string> = {
+  sub2api: 'Sub2API',
+  omniai: 'OmniAI 日历签到',
+  casa: '兑换签到',
+  newapi: 'New API',
+  agentrouter: 'AgentRouter',
+  custom: '自定义接口',
+}
+
+export function siteProtocolLabel(site: Site) {
+  if (site.mode === 'bookmark') return '书签'
+  if (site.checkinConfig) return protocolLabels[site.checkinConfig.protocol]
+  return site.adapter === 'agentrouter' ? 'AgentRouter' : 'Sub2API'
+}
 
 const statusDetails: Record<string, { label: string; tone: string; icon: typeof CircleDashed }> = {
   idle: { label: '今日未运行', tone: 'neutral', icon: CircleDashed },
@@ -107,7 +124,7 @@ export function SiteCard({
   onToggleEnabled: (site: Site) => void
 }) {
   const Icon = site.credentialKind === 'cookie' ? Cookie : KeyRound
-  const adapterLabel = site.adapter === 'sub2api' ? 'Sub2API' : site.adapter === 'agentrouter' ? 'AgentRouter' : '书签'
+  const adapterLabel = siteProtocolLabel(site)
   const modeLabel = site.mode === 'login' ? '登录奖励' : site.mode === 'checkin' ? '每日签到' : '仅收藏'
   const currentStatus = site.todayStatus ?? (site.status === 'running' ? 'running' : 'idle')
   const isRunning = running || site.status === 'running'
@@ -226,9 +243,15 @@ export function SiteEditorModal({
   const [name, setName] = useState(site?.name ?? '')
   const [url, setUrl] = useState(site?.url ?? '')
   const [mode, setMode] = useState<SiteMode>(site?.mode ?? 'bookmark')
+  const [protocol, setProtocol] = useState<CheckinProtocol | 'auto'>(site?.checkinConfig?.protocol ?? 'auto')
+  const [path, setPath] = useState(site?.checkinConfig?.path ?? '/api/checkin')
+  const [method, setMethod] = useState<'GET' | 'POST'>(site?.checkinConfig?.method ?? 'POST')
+  const [body, setBody] = useState(site?.checkinConfig?.body ?? '')
+  const [successPath, setSuccessPath] = useState(site?.checkinConfig?.successPath ?? 'success')
+  const [successValue, setSuccessValue] = useState(JSON.stringify(site?.checkinConfig?.successValue === undefined ? true : site.checkinConfig.successValue))
   const [error, setError] = useState('')
   const adapter = adapterForUrl(url)
-  const checkinAvailable = adapter !== 'none'
+  const effectiveProtocol = protocol === 'agentrouter' || (protocol === 'auto' && adapter !== 'sub2api') ? 'sub2api' : protocol
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -236,22 +259,46 @@ export function SiteEditorModal({
     const trimmedName = name.trim()
     const trimmedUrl = url.trim()
     try {
-      const parsedUrl = new URL(trimmedUrl)
-      if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) throw new Error()
-    } catch {
-      setError('请输入不含账户密码的有效 HTTPS 网址。')
+      validatePublicSiteUrl(trimmedUrl)
+    } catch (urlError) {
+      setError(urlError instanceof Error ? urlError.message : '请输入有效的公网 HTTPS 网址。')
       return
     }
     if (!trimmedName) {
       setError('请填写网站名称。')
       return
     }
-    if (mode !== 'bookmark' && !checkinAvailable) {
-      setError('该站点暂不支持自动签到，请先将它作为书签添加。')
-      return
-    }
     try {
-      await onSave({ name: trimmedName, url: trimmedUrl, mode })
+      let checkinConfig: CheckinConfig | null = null
+      if (mode === 'login') {
+        if (adapter !== 'agentrouter' || site?.checkinConfig) checkinConfig = { protocol: 'agentrouter' }
+      } else if (mode === 'checkin' && effectiveProtocol !== 'auto') {
+        if (effectiveProtocol === 'custom') {
+          let parsedValue: unknown
+          try {
+            parsedValue = JSON.parse(successValue)
+          } catch {
+            setError('成功值需填写有效 JSON 值，例如 true、0 或 "ok"。')
+            return
+          }
+          const parsed = checkinConfigSchema.safeParse({
+            protocol: 'custom',
+            path: path.trim(),
+            method,
+            ...(method === 'POST' && body.trim() ? { body: body.trim() } : {}),
+            successPath: successPath.trim(),
+            successValue: parsedValue,
+          })
+          if (!parsed.success) {
+            setError(parsed.error.issues[0]?.message ?? '请检查自定义签到接口配置。')
+            return
+          }
+          checkinConfig = parsed.data
+        } else {
+          checkinConfig = { protocol: effectiveProtocol }
+        }
+      }
+      await onSave({ name: trimmedName, url: trimmedUrl, mode, checkinConfig })
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : '保存失败，请稍后重试。')
     }
@@ -274,22 +321,54 @@ export function SiteEditorModal({
         <input id="site-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 星辰 API" autoFocus maxLength={60} />
 
         <label className="field-label" htmlFor="site-url">网站地址</label>
-        <input id="site-url" type="url" inputMode="url" value={url} onChange={(event) => {
-          const nextUrl = event.target.value
-          const nextAdapter = adapterForUrl(nextUrl)
-          setUrl(nextUrl)
-          if (mode !== 'bookmark') setMode(nextAdapter === 'agentrouter' ? 'login' : nextAdapter === 'sub2api' ? 'checkin' : 'bookmark')
-        }} placeholder="https://example.com" />
+        <input id="site-url" type="url" inputMode="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://example.com" />
 
         <label className="field-label" htmlFor="site-mode">管理方式</label>
         <select id="site-mode" value={mode} onChange={(event) => setMode(event.target.value as SiteMode)}>
           <option value="bookmark">仅收藏，不执行签到</option>
-          {adapter === 'sub2api' && <option value="checkin">每日签到</option>}
-          {adapter === 'agentrouter' && <option value="login">登录奖励</option>}
+          <option value="checkin">每日签到</option>
+          <option value="login">重新登录领取奖励</option>
         </select>
-        <p className="field-help">
-          {checkinAvailable ? '此站点支持配置凭据并执行签到。' : '此网址将作为书签保存。当前可自动签到的站点包括已接入的 Sub2API 和 AgentRouter。'}
-        </p>
+        {mode === 'checkin' && (
+          <>
+            <label className="field-label" htmlFor="site-protocol">签到协议</label>
+            <select id="site-protocol" value={effectiveProtocol} onChange={(event) => setProtocol(event.target.value as CheckinProtocol | 'auto')}>
+              {adapter === 'sub2api' && <option value="auto">使用此网站的内置适配</option>}
+              <option value="sub2api">Sub2API · /api/v1/user/checkin</option>
+              <option value="omniai">OmniAI 日历 · /api/checkin</option>
+              <option value="casa">兑换签到 · /api/v1/redeem/checkin</option>
+              <option value="newapi">New API · /api/user/checkin</option>
+              <option value="custom">自定义签到接口</option>
+            </select>
+            <p className="field-help">按照网站实际接口选择协议，保存后配置登录凭据。</p>
+            {effectiveProtocol === 'custom' && (
+              <div className="custom-checkin-fields">
+                <label className="field-label" htmlFor="checkin-path">签到接口路径</label>
+                <input id="checkin-path" value={path} onChange={(event) => setPath(event.target.value)} placeholder="/api/checkin" maxLength={1000} required />
+                <p className="field-help">填写网站内以 / 开头的路径，可包含查询参数。</p>
+                <label className="field-label" htmlFor="checkin-method">请求方式</label>
+                <select id="checkin-method" value={method} onChange={(event) => setMethod(event.target.value as 'GET' | 'POST')}>
+                  <option value="POST">POST</option>
+                  <option value="GET">GET</option>
+                </select>
+                {method === 'POST' && (
+                  <>
+                    <label className="field-label" htmlFor="checkin-body">JSON 请求体 <span className="optional-label">可选</span></label>
+                    <textarea id="checkin-body" className="code-input" value={body} onChange={(event) => setBody(event.target.value)} placeholder={'{"action":"checkin"}'} rows={3} maxLength={4000} spellCheck={false} />
+                    <p className="field-help">填写接口参数，登录令牌和 Cookie 在保存后的凭据窗口配置。</p>
+                  </>
+                )}
+                <label className="field-label" htmlFor="checkin-success-path">成功字段</label>
+                <input id="checkin-success-path" value={successPath} onChange={(event) => setSuccessPath(event.target.value)} placeholder="success 或 data.checked_in" maxLength={150} required />
+                <label className="field-label" htmlFor="checkin-success-value">成功值</label>
+                <input id="checkin-success-value" className="code-input" value={successValue} onChange={(event) => setSuccessValue(event.target.value)} placeholder={'true、0 或 "ok"'} required />
+                <p className="field-help">成功值使用 JSON 格式。响应中对应字段的值与类型都匹配时，才会记录签到成功。</p>
+              </div>
+            )}
+          </>
+        )}
+        {mode === 'login' && <p className="field-help">适用于 AgentRouter 兼容的账号密码登录接口，奖励需网站返回确认。使用第三方登录或验证码时请打开原站处理。</p>}
+        {site?.credentialConfigured && <p className="field-help">更改网站地址、签到协议或管理方式后，需要重新配置凭据。</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="modal-actions">
           <button type="button" className="button button-quiet" onClick={onClose} disabled={busy}>取消</button>
@@ -317,8 +396,11 @@ export function CredentialsModal({
   onClear: () => Promise<void>
 }) {
   const isAgentRouter = site.adapter === 'agentrouter'
+  const flexibleAuthentication = site.checkinConfig?.protocol === 'newapi' || site.checkinConfig?.protocol === 'custom'
+  const [kind, setKind] = useState<'bearer' | 'cookie'>(flexibleAuthentication && site.credentialKind === 'cookie' ? 'cookie' : 'bearer')
   const [value, setValue] = useState('')
   const [refreshToken, setRefreshToken] = useState('')
+  const [userId, setUserId] = useState(site.userId ?? '')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -341,7 +423,11 @@ export function CredentialsModal({
       return
     }
     if (!isAgentRouter && !value.trim()) {
-      setError('请输入访问令牌。')
+      setError(kind === 'cookie' ? '请输入登录 Cookie。' : '请输入访问令牌。')
+      return
+    }
+    if (flexibleAuthentication && userId.trim() && !/^\d{1,32}$/.test(userId.trim())) {
+      setError('用户 ID 需要填写数字。')
       return
     }
     try {
@@ -350,9 +436,10 @@ export function CredentialsModal({
         username: username.trim(),
         password,
       } : {
-        kind: 'bearer',
+        kind,
         value: value.trim(),
-        ...(refreshToken.trim() ? { refreshToken: refreshToken.trim() } : {}),
+        ...(!flexibleAuthentication && refreshToken.trim() ? { refreshToken: refreshToken.trim() } : {}),
+        ...(flexibleAuthentication && userId.trim() ? { userId: userId.trim() } : {}),
       })
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : '保存失败，请稍后重试。')
@@ -382,7 +469,7 @@ export function CredentialsModal({
         {isAgentRouter ? (
           <>
             <label className="field-label" htmlFor="credential-username">账户名称</label>
-            <input id="credential-username" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" placeholder="用于登录 AgentRouter 的账户名称" autoFocus />
+            <input id="credential-username" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" placeholder={`用于登录 ${site.name} 的账户名称`} autoFocus />
             <label className="field-label" htmlFor="credential-password">账户密码</label>
             <input id="credential-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" placeholder="输入账户密码" />
             <p className="field-help">账户信息用于签到时重新登录。若你通过第三方 OAuth 登录，请打开站点完成登录奖励。</p>
@@ -390,27 +477,58 @@ export function CredentialsModal({
           </>
         ) : (
           <>
-            <label className="field-label" htmlFor="credential-value">访问令牌</label>
+            {flexibleAuthentication && (
+              <>
+                <label className="field-label" htmlFor="credential-kind">授权方式</label>
+                <select id="credential-kind" value={kind} onChange={(event) => {
+                  setKind(event.target.value as 'bearer' | 'cookie')
+                  setValue('')
+                }}>
+                  <option value="bearer">Bearer 登录令牌</option>
+                  <option value="cookie">登录 Cookie</option>
+                </select>
+              </>
+            )}
+            <label className="field-label" htmlFor="credential-value">{kind === 'cookie' ? '登录 Cookie' : '访问令牌'}</label>
             <textarea
               id="credential-value"
               value={value}
               onChange={(event) => setValue(event.target.value)}
-              placeholder="粘贴 auth_token 或 Bearer 令牌"
+              placeholder={kind === 'cookie' ? '粘贴请求 Cookie，例如 session=…' : '粘贴 auth_token 或 Bearer 登录令牌'}
               autoComplete="new-password"
               rows={3}
               required
               autoFocus
             />
-            <p className="field-help">可粘贴纯令牌，也可包含 Bearer 前缀。</p>
-            <label className="field-label" htmlFor="credential-refresh">刷新令牌 <span className="optional-label">可选</span></label>
-            <input id="credential-refresh" type="password" value={refreshToken} onChange={(event) => setRefreshToken(event.target.value)} autoComplete="new-password" placeholder="粘贴 refresh_token，没有可留空" />
+            <p className="field-help">{kind === 'cookie' ? '填写已登录请求中的 Cookie 字段值。' : '可粘贴纯登录令牌，也可包含 Bearer 前缀。'}</p>
+            {flexibleAuthentication ? (
+              <>
+                <label className="field-label" htmlFor="credential-user-id">用户 ID <span className="optional-label">可选</span></label>
+                <input id="credential-user-id" inputMode="numeric" value={userId} onChange={(event) => setUserId(event.target.value)} autoComplete="off" placeholder="网站要求 New-API-User 时填写" maxLength={32} />
+                <p className="field-help">部分 New API 网站要求此字段，可从登录后的请求头 New-API-User 获取。</p>
+              </>
+            ) : (
+              <>
+                <label className="field-label" htmlFor="credential-refresh">刷新令牌 <span className="optional-label">可选</span></label>
+                <input id="credential-refresh" type="password" value={refreshToken} onChange={(event) => setRefreshToken(event.target.value)} autoComplete="new-password" placeholder="粘贴 refresh_token，没有可留空" />
+              </>
+            )}
+            <a className="credential-open-link" href={site.url} target="_blank" rel="noopener noreferrer">打开 {site.name} 登录 <ArrowUpRight size={13} /></a>
             <details className="credential-help">
               <summary>如何获取凭证</summary>
-              <ol>
-                <li>在自己的浏览器中打开并登录 {site.name}。</li>
-                <li>按 F12 打开开发者工具，进入「应用 / Application」中的「本地存储 / Local Storage」。</li>
-                <li>选择当前站点，复制 <code>auth_token</code> 的值到访问令牌。可同时复制 <code>refresh_token</code> 以便令牌过期后刷新。</li>
-              </ol>
+              {flexibleAuthentication ? (
+                <ol>
+                  <li>在自己的浏览器中打开并登录 {site.name}。</li>
+                  <li>按 F12 打开开发者工具，在「网络 / Network」中找到网站自己的签到请求。</li>
+                  <li>根据请求头选择授权方式，复制 <code>Authorization</code> 中的 Bearer 登录令牌或 <code>Cookie</code> 的值。如有 <code>New-API-User</code>，填入用户 ID。</li>
+                </ol>
+              ) : (
+                <ol>
+                  <li>在自己的浏览器中打开并登录 {site.name}。</li>
+                  <li>按 F12 打开开发者工具，进入「应用 / Application」中的「本地存储 / Local Storage」。</li>
+                  <li>选择当前站点，复制 <code>auth_token</code> 的值到访问令牌。可同时复制 <code>refresh_token</code> 以便令牌过期后刷新。</li>
+                </ol>
+              )}
             </details>
           </>
         )}

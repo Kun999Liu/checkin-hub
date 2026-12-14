@@ -1,4 +1,6 @@
 import { resolveSite } from './sites';
+import { checkinConfigSchema, resolveCheckinPath } from '../shared/checkin';
+import type { CheckinConfig, CheckinProtocol } from '../shared/checkin';
 import type { CheckinResult, Credential, Requester, SiteRow } from './types';
 
 const REQUEST_TIMEOUT_MS = 12_000;
@@ -23,15 +25,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function adapterEndpoints(origin: string): EndpointSet {
-  if (origin === 'https://xingchiapi.com') {
+function adapterEndpoints(protocol: CheckinProtocol): EndpointSet {
+  if (protocol === 'sub2api') {
     return {
       statusPath: '/api/v1/user/checkin',
       claimPath: '/api/v1/user/checkin',
     };
   }
 
-  if (origin === 'https://sub.omniai.cc') {
+  if (protocol === 'omniai') {
     return {
       statusPath: '/api/checkin/status',
       claimPath: '/api/checkin',
@@ -185,15 +187,16 @@ async function executeSub2Api(
   credential: Credential,
   request: Requester,
   resolvedUrl: string,
+  protocol: CheckinProtocol,
 ): Promise<CheckinResult> {
   if (credential.kind !== 'bearer' || !credential.value) {
     return { status: 'needs_auth', message: '请保存网站的 Bearer 凭据以执行签到' };
   }
 
-  const endpoints = adapterEndpoints(resolvedUrl);
+  const endpoints = adapterEndpoints(protocol);
   const context: RunContext = { credential, refreshed: false };
-  const isOmniAi = resolvedUrl === 'https://sub.omniai.cc';
-  const isXingchi = resolvedUrl === 'https://xingchiapi.com';
+  const isOmniAi = protocol === 'omniai';
+  const isXingchi = protocol === 'sub2api';
 
   const statusReply = await requestSub2Api(request, resolvedUrl, endpoints.statusPath, 'GET', context);
   const statusFailure = failedApiReply(statusReply, context, isOmniAi);
@@ -227,6 +230,60 @@ async function executeSub2Api(
   if (!claimConfirmed) return resultWithCredential(context, 'failed', '站点未确认签到完成，请刷新网站核实');
 
   return resultWithCredential(context, 'success', amountMessage(claimData, '签到成功，奖励'));
+}
+
+function valueAtPath(body: unknown, path: string): unknown {
+  let value = body;
+  for (const key of path.split('.')) {
+    if (!isRecord(value) || !Object.hasOwn(value, key)) return undefined;
+    value = value[key];
+  }
+  return value;
+}
+
+async function executeHttpCheckin(
+  credential: Credential,
+  request: Requester,
+  base: string,
+  config: CheckinConfig,
+): Promise<CheckinResult> {
+  if (!['bearer', 'cookie'].includes(credential.kind) || !credential.value) {
+    return { status: 'needs_auth', message: '请保存网站的访问令牌或登录 Cookie' };
+  }
+  const headers = new Headers({ Accept: 'application/json' });
+  if (credential.kind === 'bearer') headers.set('Authorization', `Bearer ${credential.value}`);
+  else headers.set('Cookie', credential.value);
+  if (credential.userId) headers.set('New-Api-User', credential.userId);
+
+  const isNewApi = config.protocol === 'newapi';
+  const path = isNewApi ? '/api/user/checkin' : config.path!;
+  const method = isNewApi ? 'POST' : config.method!;
+  const body = method === 'POST' && config.body ? config.body : undefined;
+  if (body) headers.set('Content-Type', 'application/json');
+  const reply = await fetchJson(request, resolveCheckinPath(base, path), { method, headers, body });
+
+  if (!reply.response) return { status: 'failed', message: '无法连接签到服务，请稍后重试' };
+  if (reply.response.status === 401) return { status: 'needs_auth', message: '登录已过期，请更新凭据' };
+  if (isCaptchaReply(reply) || reply.response.status === 403 || reply.response.status === 429) {
+    return { status: 'needs_action', message: '站点要求验证或当前账号没有签到权限，请打开网站处理' };
+  }
+  if (isNewApi && isRecord(reply.body)) {
+    const message = reply.body.message;
+    const already = hasDuplicateReason(reply) || (typeof message === 'string'
+      && /^(?:今天已经签到|今日已签到|今天已签到|今日已完成签到|already checked in|already claimed)[！!。.]?$/i.test(message));
+    if (already && (reply.response.ok || reply.response.status === 409)) {
+      return { status: 'already', message: '今天已经签到' };
+    }
+  }
+  if (!reply.response.ok) return { status: 'failed', message: `签到接口返回 HTTP ${reply.response.status}，请检查接口配置` };
+  if (!reply.isJson) return { status: 'failed', message: '签到接口未返回 JSON，请检查接口路径' };
+
+  const successPath = isNewApi ? 'success' : config.successPath!;
+  const successValue = isNewApi ? true : config.successValue;
+  if (valueAtPath(reply.body, successPath) !== successValue) {
+    return { status: 'failed', message: '站点未确认签到完成，请检查成功判断配置或打开网站核实' };
+  }
+  return { status: 'success', message: '站点已确认签到成功' };
 }
 
 async function executeAgentRouter(
@@ -273,8 +330,10 @@ export async function executeAdapter(
   request: Requester = fetch,
 ): Promise<CheckinResult> {
   let resolved: { url: string; adapter: string };
+  let config: CheckinConfig | undefined;
   try {
-    resolved = resolveSite(site.url, site.mode);
+    config = site.checkin_config ? checkinConfigSchema.parse(JSON.parse(site.checkin_config)) : undefined;
+    resolved = resolveSite(site.url, site.mode, config);
   } catch {
     return { status: 'needs_action', message: '站点地址或签到方式不在支持范围内' };
   }
@@ -287,7 +346,15 @@ export async function executeAdapter(
     return executeAgentRouter(credential, request, resolved.url);
   }
   if (site.adapter === 'sub2api') {
-    return executeSub2Api(credential, request, resolved.url);
+    const protocol = resolved.url === 'https://xingchiapi.com' ? 'sub2api'
+      : resolved.url === 'https://sub.omniai.cc' ? 'omniai' : 'casa';
+    return executeSub2Api(credential, request, resolved.url, protocol);
+  }
+  if (site.adapter === 'http' && config) {
+    if (['sub2api', 'omniai', 'casa'].includes(config.protocol)) {
+      return executeSub2Api(credential, request, resolved.url, config.protocol);
+    }
+    return executeHttpCheckin(credential, request, resolved.url, config);
   }
   return { status: 'needs_action', message: '该站点尚未配置签到适配器' };
 }

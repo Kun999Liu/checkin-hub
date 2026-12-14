@@ -1,4 +1,5 @@
 import type { Adapter, Mode } from './types';
+import { checkinConfigSchema, validatePublicSiteUrl, type CheckinConfig } from '../shared/checkin';
 
 const adapters: Record<string, Adapter> = {
   'https://xingchiapi.com': 'sub2api',
@@ -7,10 +8,28 @@ const adapters: Record<string, Adapter> = {
   'https://agentrouter.org': 'agentrouter',
 };
 
-export function resolveSite(value: string, mode: Mode): { url: string; adapter: Adapter } {
+export class SiteValidationError extends Error {}
+
+export function readCheckinConfig(value: string | null | undefined): CheckinConfig | null {
+  return value ? checkinConfigSchema.parse(JSON.parse(value)) : null;
+}
+
+export function resolveSite(value: string, mode: Mode, config?: CheckinConfig | null): { url: string; adapter: Adapter } {
   const url = new URL(value);
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error('请使用不含账号密码的 HTTPS 网站地址');
   if (mode === 'bookmark') return { url: url.href.replace(/\/$/, ''), adapter: 'none' };
+  if (config) {
+    const normalized = checkinConfigSchema.parse(config);
+    try {
+      validatePublicSiteUrl(value);
+    } catch (error) {
+      throw new SiteValidationError(error instanceof Error ? error.message : '请使用有效的公网 HTTPS 网站地址');
+    }
+    if ((normalized.protocol === 'agentrouter') !== (mode === 'login')) {
+      throw new SiteValidationError('该网站与所选签到方式不匹配');
+    }
+    return { url: url.origin, adapter: normalized.protocol === 'agentrouter' ? 'agentrouter' : 'http' };
+  }
   const adapter = adapters[url.origin];
   if (!adapter) throw new Error('该网站尚未适配自动签到，请先作为网站记录添加');
   if ((adapter === 'agentrouter' && mode !== 'login') || (adapter === 'sub2api' && mode !== 'checkin')) {

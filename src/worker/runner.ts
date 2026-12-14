@@ -41,8 +41,8 @@ export async function runSite(
         result = await execute(fresh, credential);
         if (result.credential && JSON.stringify(result.credential) !== JSON.stringify(credential)) {
           const ciphertext = await encryptCredential(result.credential, site.id, env.ENCRYPTION_KEY);
-          await env.DB.prepare('UPDATE sites SET credential = ?, credential_kind = ?, has_refresh_token = ?, user_id = ? WHERE id = ? AND credential = ? AND url = ? AND adapter = ?')
-            .bind(ciphertext, result.credential.kind, Number(Boolean(result.credential.refreshToken)), result.credential.userId ?? null, site.id, fresh.credential, fresh.url, fresh.adapter).run();
+          await env.DB.prepare('UPDATE sites SET credential = ?, credential_kind = ?, has_refresh_token = ?, user_id = ? WHERE id = ? AND credential = ? AND url = ? AND adapter = ? AND checkin_config IS ?')
+            .bind(ciphertext, result.credential.kind, Number(Boolean(result.credential.refreshToken)), result.credential.userId ?? null, site.id, fresh.credential, fresh.url, fresh.adapter, fresh.checkin_config ?? null).run();
         }
       } catch {
         result = { status: 'failed', message: '执行失败，请检查网络和凭证配置后重试' };

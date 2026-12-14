@@ -21,3 +21,11 @@ AgentRouter 使用账号密码重新登录。Cookie 访问用户资料无法证�
 - [AgentRouter 公开状态与 FAQ](https://agentrouter.org/api/status)
 
 部署文件哈希随站点发布而变化。测试依据以上已观察字段构造响应，真实账号返回需要首次配置后确认。
+
+## 用户新增站点
+
+站点可明确选择上述协议，也可选择 New API 或自定义接口。New API 预设调用 POST `/api/user/checkin`，仅在 JSON `success` 为 true 或明确返回当日已签到时确认完成。自定义接口仅调用所填网站的同源路径，按配置的 JSON 字段和值严格确认成功。
+
+KeyRuo 的公开 Dashboard 使用 `claimed_today`、领取后返回 `status`，布局模块调用 GET 和 POST `/user/checkin`，全局请求基址为 `/api/v1`，可选择 Sub2API 协议。[Dashboard](https://keyruo.com/assets/DashboardView-COR9jHtG.js) 和 [请求实现](https://keyruo.com/assets/AppLayout.vue_vue_type_script_setup_true_lang-DxvWb2o6.js)。
+
+jarvisai.to 和 sub.kunsubapi.com 的公开客户端使用 `auth_token`、`refresh_token` 和 Bearer 认证，用户 Dashboard 与兑换页未观察到签到调用，尚不能确认网站提供签到功能。[JarvisAI 客户端](https://jarvisai.to/assets/index-lIhntN2u.js) 和 [KunSubAPI 客户端](https://sub.kunsubapi.com/assets/index-lIhntN2u.js)。

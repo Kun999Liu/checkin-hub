@@ -2,6 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "checkin-hub",
   "main": "src/worker/index.ts",
+  "account_id": "11c3f3cfac5c7abf855b6ef2394a833c",
   "compatibility_date": "2026-06-01",
   "assets": {
     "directory": "./dist",
@@ -13,7 +14,7 @@
     {
       "binding": "DB",
       "database_name": "checkin-hub",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "1c7893e9-53dc-4cd0-ae5d-9d5ec8cdbd44",
       "migrations_dir": "migrations"
     }
   ],

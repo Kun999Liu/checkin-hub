@@ -2,6 +2,8 @@
 
 个人网站管理与每日自动签到面板。使用 React、TypeScript、Cloudflare Workers Static Assets 和 D1，一个 Worker 同时托管页面、API 和定时任务。
 
+在线面板：[checkin-hub.kun-11c.workers.dev](https://checkin-hub.kun-11c.workers.dev)。
+
 ## 功能
 
 - 管理多个网站，按名称、网址搜索，点击卡片打开原站。
@@ -55,14 +57,20 @@ Vite 将 `/api` 转发到 `127.0.0.1:8787`。
 
 项目需要 Cloudflare Workers、D1 和 Cron Triggers。使用 Workers Static Assets 托管前端，登录 Cookie 与 API 保持同源。
 
+Cloudflare Workers 免费计划包括每日 100,000 次调用 Worker 脚本的请求。D1 免费额度包括每日 5,000,000 行读取、每日 100,000 行写入和账户合计 5 GB 存储。直接返回静态资源的请求免费且不限数量。本项目的 `/api/*` 请求会执行 Worker，计入动态请求额度。每日额度于 UTC 00:00（北京时间 08:00）重置。达到每日请求或读写额度后，动态请求或数据库查询会失败，直到额度重置。达到 D1 存储上限后，需要释放空间或手动升级付费计划才能继续写入。免费计划不会因超额自动升级为付费计划。实际用量取决于访问频率和数据库查询扫描的行数。使用 `workers.dev` 地址无需购买域名。当前额度见 [Workers 定价](https://developers.cloudflare.com/workers/platform/pricing/)、[Workers 限额](https://developers.cloudflare.com/workers/platform/limits/)、[D1 定价](https://developers.cloudflare.com/d1/platform/pricing/) 和 [Static Assets 计费规则](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)。
+
 1. 完成 Cloudflare CLI 登录并创建数据库。
 
 ```powershell
 npx wrangler login
+npx wrangler whoami
 npx wrangler d1 create checkin-hub
 ```
 
-2. 将命令返回的 `database_id` 写入 `wrangler.jsonc` 的 `d1_databases[0].database_id`，替换全零占位值。
+2. 修改 `wrangler.jsonc` 中的两项配置。仓库当前保存的是在线演示部署使用的账户与数据库 ID，fork 后部署到自己的账户时需要同时替换。
+
+- 将 `account_id` 改为 `npx wrangler whoami` 显示的目标 Cloudflare 账户 ID。
+- 将 `d1_databases[0].database_id` 改为创建数据库命令返回的 `database_id`。如果使用其他数据库名称，同时修改 `d1_databases[0].database_name`。
 
 3. 应用远程数据库迁移。
 

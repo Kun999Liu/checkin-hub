@@ -1,0 +1,74 @@
+import type { CheckinResponse, Dashboard, Session, Settings, Site, SiteInput } from './types'
+
+export class ApiError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const hasBody = init.body !== undefined
+  const response = await fetch(path, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+      ...init.headers,
+    },
+  })
+  const text = await response.text()
+  let value: unknown
+
+  if (text) {
+    try {
+      value = JSON.parse(text)
+    } catch {
+      value = text
+    }
+  }
+
+  if (!response.ok) {
+    const message = typeof value === 'object' && value !== null && 'error' in value && typeof value.error === 'string'
+      ? value.error
+      : `请求失败（${response.status}）`
+    throw new ApiError(message, response.status)
+  }
+
+  return value as T
+}
+
+export const api = {
+  getSession: () => request<Session>('/api/session'),
+  login: (password: string) => request<Session>('/api/session', {
+    method: 'POST',
+    body: JSON.stringify({ password }),
+  }),
+  logout: () => request<unknown>('/api/session', { method: 'DELETE' }),
+  getDashboard: () => request<Dashboard>('/api/dashboard'),
+  createSite: (input: SiteInput) => request<Site>('/api/sites', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  }),
+  updateSite: (id: string, input: Partial<SiteInput & Pick<Site, 'enabled' | 'autoEnabled'>>) => request<Site>(`/api/sites/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  }),
+  deleteSite: (id: string) => request<unknown>(`/api/sites/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  saveCredentials: (id: string, input: { kind: 'bearer' | 'cookie' | 'password'; value?: string; refreshToken?: string; userId?: string; username?: string; password?: string }) => request<Site>(`/api/sites/${encodeURIComponent(id)}/credentials`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  }),
+  clearCredentials: (id: string) => request<unknown>(`/api/sites/${encodeURIComponent(id)}/credentials`, { method: 'DELETE' }),
+  checkin: (siteIds?: string[]) => request<CheckinResponse>('/api/checkin', {
+    method: 'POST',
+    body: JSON.stringify(siteIds ? { siteIds } : {}),
+  }),
+  updateSettings: (input: Pick<Settings, 'autoEnabled' | 'dailyHour'>) => request<Settings>('/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  }),
+}

@@ -1,0 +1,69 @@
+export type SiteMode = 'checkin' | 'login' | 'bookmark'
+export type SiteAdapter = 'sub2api' | 'agentrouter' | 'none'
+export type SiteStatus = 'idle' | 'running' | 'success' | 'already' | 'failed' | 'needs_auth' | 'needs_action'
+export type TodayStatus = Exclude<SiteStatus, 'idle'> | null
+
+export interface Site {
+  id: string
+  name: string
+  url: string
+  mode: SiteMode
+  adapter: SiteAdapter
+  enabled: boolean
+  autoEnabled: boolean
+  credentialConfigured: boolean
+  credentialKind: 'bearer' | 'cookie' | 'password' | null
+  hasRefreshToken: boolean
+  userId: string | null
+  status: SiteStatus
+  lastRunAt: string | null
+  lastSuccessAt: string | null
+  lastMessage: string | null
+  todayStatus: TodayStatus
+}
+
+export interface Run {
+  id: string
+  siteId: string
+  siteName: string
+  trigger: 'manual' | 'scheduled'
+  status: string
+  message: string
+  startedAt: string
+  finishedAt: string | null
+  day: string
+}
+
+export interface Settings {
+  autoEnabled: boolean
+  timeZone: 'Asia/Shanghai'
+  dailyHour: number
+}
+
+export interface Dashboard {
+  sites: Site[]
+  runs: Run[]
+  settings: Settings
+}
+
+export interface Session {
+  authenticated: boolean
+  configured: boolean
+}
+
+export interface CheckinResult {
+  siteId: string
+  status: string
+  message: string
+}
+
+export interface CheckinResponse {
+  results: CheckinResult[]
+  note?: string
+}
+
+export interface SiteInput {
+  name: string
+  url: string
+  mode: SiteMode
+}

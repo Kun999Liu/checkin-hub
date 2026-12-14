@@ -1,0 +1,141 @@
+# 签到台 · Checkin Hub
+
+个人网站管理与每日自动签到面板。使用 React、TypeScript、Cloudflare Workers Static Assets 和 D1，一个 Worker 同时托管页面、API 和定时任务。
+
+## 功能
+
+- 管理多个网站，按名称、网址搜索，点击卡片打开原站。
+- 单站签到、一键签到、北京时间每日自动签到。
+- 查看签到记录、过期凭证、验证码和奖励确认状态。
+- 管理员密码登录，Cookie 保持会话。
+- 登录令牌与可选账号密码采用 AES-256-GCM 加密保存。
+- 自动刷新支持刷新令牌的站点，避免同日重复请求和并发重复执行。
+- 桌面与手机布局。
+
+## 首批站点
+
+| 站点 | 管理方式 | 凭证 |
+| --- | --- | --- |
+| 星驰 API，xingchiapi.com | 每日签到 | auth_token，可选 refresh_token |
+| OmniAI，sub.omniai.cc | 每日签到 | auth_token，可选 refresh_token |
+| 大肥鱼，apikey.casa | 每日签到 | auth_token，可选 refresh_token |
+| AgentRouter，agentrouter.org | 重新登录领取奖励 | 账号名称与密码 |
+| OpenMinds，openminds.one | 网站书签 | 无 |
+| NOFX，nofxone.com | 网站书签 | 无 |
+
+前三站使用各自的真实签到路径。AgentRouter 只有在登录响应明确返回 `checked_in: true` 时才记为签到成功。使用 OAuth、两步验证或遇到验证码时，面板提示打开原站处理。
+
+新增任意 HTTPS 网站可保存为书签。自动签到目前支持表中四个域名，新增站点协议需在 `src/worker/sites.ts` 与 `src/worker/adapters.ts` 扩展。
+
+适配依据来自站点公开客户端。自动化测试使用模拟站点响应及真实本地 Workers/D1 运行时，真实账号需要配置凭证后首次联调。站点升级、访问限制、奖励重置规则或验证方式变化可能需要更新适配器。
+
+## 本地运行
+
+需要 Node.js 24 和 npm。
+
+```powershell
+npm ci
+npm run setup:local
+npm run db:local
+npm run dev
+```
+
+打开 `http://127.0.0.1:8787`。本地管理员密码位于自动生成的 `.dev.vars` 中的 `ADMIN_PASSWORD`，初始化脚本会保留已存在的配置。
+
+前端开发时，可以在两个终端分别运行。
+
+```powershell
+npm run dev:api
+npm run dev:web
+```
+
+Vite 将 `/api` 转发到 `127.0.0.1:8787`。
+
+## Cloudflare 部署
+
+项目需要 Cloudflare Workers、D1 和 Cron Triggers。使用 Workers Static Assets 托管前端，登录 Cookie 与 API 保持同源。
+
+1. 完成 Cloudflare CLI 登录并创建数据库。
+
+```powershell
+npx wrangler login
+npx wrangler d1 create checkin-hub
+```
+
+2. 将命令返回的 `database_id` 写入 `wrangler.jsonc` 的 `d1_databases[0].database_id`，替换全零占位值。
+
+3. 应用远程数据库迁移。
+
+```powershell
+npm run db:remote
+```
+
+4. 配置三个 Worker Secrets。可以使用 `npm run setup:local` 生成的随机值，分别在交互提示中输入对应值。
+
+```powershell
+npx wrangler secret put ADMIN_PASSWORD
+npx wrangler secret put SESSION_SECRET
+npx wrangler secret put ENCRYPTION_KEY
+```
+
+`ADMIN_PASSWORD` 至少 12 字符，`SESSION_SECRET` 至少 32 字符。`ENCRYPTION_KEY` 必须是 Base64 编码的 32 个随机字节，初始化脚本会按此格式生成。首次设置 Secret 时，如果 CLI 提示创建 `checkin-hub` Worker，可按提示创建。
+
+5. 发布。
+
+```powershell
+npm run deploy
+```
+
+打开命令输出的 `workers.dev` 地址，使用管理员密码登录，然后配置各站点凭证。自动任务默认关闭，需要在面板开启总开关并选择各站点。
+
+Cloudflare Cron 每小时整点触发，转换到北京时间后检查指定执行小时。当日到达指定小时后执行一次，实际触发可能有平台调度延迟。成功站点会跳过重复请求，自动任务失败后可在面板手动重试。失败的手动尝试不会阻止当天自动任务。Cron 配置变更可能需要几分钟生效。
+
+修改 `ENCRYPTION_KEY` 会导致原有凭证无法解密，需要重新输入各站点凭证。保留该 Secret 用于后续发布。修改 `SESSION_SECRET` 可使现有登录会话失效。
+
+## 获取站点凭证
+
+在自己的浏览器登录星驰 API、OmniAI 或大肥鱼，打开开发者工具的 Application / 应用，选择该站点的 Local Storage / 本地存储。将 `auth_token` 的值粘贴到面板的访问令牌，可选填写 `refresh_token`。
+
+这里需要管理后台的登录令牌。模型调用用的 `sk-...` API Key 无法代替后台登录令牌。
+
+AgentRouter 的自动登录使用该网站账号名称与密码，存入加密字段。OAuth 账号可通过卡片打开网站完成重新登录。验证失败时面板保留明确状态。
+
+## GitHub 开源
+
+本项目采用 MIT 许可。
+
+```powershell
+gh auth login
+git init
+git add .
+git commit -m "Build personal check-in dashboard"
+gh repo create checkin-hub --public --source=. --remote=origin --push
+```
+
+已有仓库时，使用该仓库的地址设置 `origin` 后推送。
+
+`.gitignore` 已排除 `.dev.vars`、`.env`、`.wrangler`、构建产物和依赖目录。站点私有凭证在部署后的 D1 中，密钥保存在 Worker Secrets。发布源码前可以用 `git status --short` 检查待发布文件。
+
+## 验证
+
+```powershell
+npm test
+npm run build
+npx wrangler deploy --dry-run
+```
+
+测试覆盖站点协议、HTTP 200 业务错误、令牌轮换、Origin 和会话校验、加密、固定请求域名、并发锁、同日幂等、凭证并发更新、定时时区。GitHub Actions 在提交和拉取请求中执行测试与构建。
+
+## 源码位置
+
+| 路径 | 用途 |
+| --- | --- |
+| `src/client` | React 面板 |
+| `src/worker/index.ts` | 认证与管理 API |
+| `src/worker/adapters.ts` | 各站点协议 |
+| `src/worker/runner.ts` | 锁、执行记录与定时任务 |
+| `src/worker/security.ts` | 加密与会话签名 |
+| `migrations` | D1 数据库迁移 |
+| `tests` | 协议与集成测试 |
+
+接口调查记录见 `docs/site-protocols.md`。

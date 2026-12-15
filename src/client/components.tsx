@@ -16,6 +16,7 @@ import {
   Play,
   RefreshCw,
   Trash2,
+  Wallet,
   X,
 } from 'lucide-react'
 import type { FormEvent, MouseEvent, ReactNode } from 'react'
@@ -30,12 +31,24 @@ const protocolLabels: Record<CheckinProtocol, string> = {
   newapi: 'New API',
   agentrouter: 'AgentRouter',
   custom: '自定义接口',
+  jarvis: '贾维斯福利',
 }
 
 export function siteProtocolLabel(site: Site) {
   if (site.mode === 'bookmark') return '书签'
+  if (site.url === 'https://jarvisai.to' && site.checkinConfig?.protocol === 'sub2api') return protocolLabels.jarvis
   if (site.checkinConfig) return protocolLabels[site.checkinConfig.protocol]
   return site.adapter === 'agentrouter' ? 'AgentRouter' : 'Sub2API'
+}
+
+export function isCheckinSite(site: Site) {
+  return site.mode === 'checkin' || site.mode === 'login'
+}
+
+function formatBalance(value: number, currency: 'USD' | 'quota') {
+  if (currency === 'quota') return `${new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 6 }).format(value)} 额度`
+  if (value !== 0 && Math.abs(value) < 0.000001) return `${value < 0 ? '-' : ''}$${Math.abs(value).toPrecision(3)}`
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(value)
 }
 
 const statusDetails: Record<string, { label: string; tone: string; icon: typeof CircleDashed }> = {
@@ -108,7 +121,9 @@ export function SiteCard({
   site,
   busy,
   running,
+  refreshingBalance,
   onCheckin,
+  onRefreshBalance,
   onEdit,
   onCredentials,
   onDelete,
@@ -117,7 +132,9 @@ export function SiteCard({
   site: Site
   busy: boolean
   running: boolean
+  refreshingBalance: boolean
   onCheckin: (site: Site) => void
+  onRefreshBalance: (site: Site) => void
   onEdit: (site: Site) => void
   onCredentials: (site: Site) => void
   onDelete: (site: Site) => void
@@ -125,9 +142,13 @@ export function SiteCard({
 }) {
   const Icon = site.credentialKind === 'cookie' ? Cookie : KeyRound
   const adapterLabel = siteProtocolLabel(site)
-  const modeLabel = site.mode === 'login' ? '登录奖励' : site.mode === 'checkin' ? '每日签到' : '仅收藏'
+  const modeLabel = site.mode === 'login' ? '登录奖励' : site.mode === 'checkin' ? '每日签到' : site.mode === 'account' ? '仅查询余额' : '仅收藏'
   const currentStatus = site.todayStatus ?? (site.status === 'running' ? 'running' : 'idle')
   const isRunning = running || site.status === 'running'
+  const balance = site.balance
+  const hasBalance = balance?.status === 'success' && typeof balance.value === 'number' && Number.isFinite(balance.value) && balance.currency
+  const expiresAt = site.credentialExpiresAt ? Date.parse(site.credentialExpiresAt) : null
+  const credentialExpired = expiresAt !== null && expiresAt <= Date.now()
 
   return (
     <article className={`site-card ${site.enabled ? '' : 'site-disabled'}`}>
@@ -162,7 +183,7 @@ export function SiteCard({
       </a>
 
       <div className="site-status-row">
-        {site.mode === 'bookmark' ? <span className="status-pill status-neutral"><Globe2 size={12} /> 网站书签</span> : <StatusPill status={isRunning ? 'running' : currentStatus} />}
+        {site.mode === 'bookmark' ? <span className="status-pill status-neutral"><Globe2 size={12} /> 网站书签</span> : site.mode === 'account' ? <span className="status-pill status-neutral"><Wallet size={12} /> 余额账户</span> : <StatusPill status={isRunning ? 'running' : currentStatus} />}
         {site.mode !== 'bookmark' && (
           <span className={`credential-state ${site.credentialConfigured ? 'credential-ready' : 'credential-missing'}`}>
             <Icon size={13} aria-hidden="true" />
@@ -174,13 +195,37 @@ export function SiteCard({
       <div className="site-message" aria-live="polite">
         {site.mode === 'bookmark'
           ? '打开站点以继续浏览。'
+          : site.mode === 'account' ? '查询此网站账号的可用余额。'
           : site.lastMessage
             ? `${!site.todayStatus && site.lastRunAt ? `上次运行 ${formatDate(site.lastRunAt)} · ` : ''}${site.lastMessage}`
             : site.lastRunAt ? `最近运行于 ${formatDate(site.lastRunAt)}` : '尚无运行记录，配置凭据后即可开始。'}
       </div>
 
+      {site.balanceSupported && site.mode !== 'bookmark' && (
+        <div className="site-balance" aria-live="polite">
+          <div className="site-balance-heading">
+            <span>可用余额</span>
+            {site.mode !== 'account' && (
+              <button type="button" className="icon-button balance-refresh" onClick={() => onRefreshBalance(site)} disabled={busy || !site.enabled || !site.credentialConfigured} aria-label={`刷新${site.name}余额`} title={!site.credentialConfigured ? '请先配置凭据' : '刷新余额'}>
+                <RefreshCw size={14} className={refreshingBalance ? 'spin' : undefined} />
+              </button>
+            )}
+          </div>
+          <strong className={hasBalance ? 'balance-value' : 'balance-placeholder'}>{hasBalance ? formatBalance(balance.value!, balance.currency!) : '—'}</strong>
+          <p className={balance && balance.status !== 'success' ? 'balance-detail balance-error' : 'balance-detail'}>
+            {refreshingBalance ? '正在查询余额…' : balance ? (hasBalance ? `更新于 ${formatDate(balance.checkedAt)}` : balance.message) : site.credentialConfigured ? '点击刷新获取当前余额' : '配置凭据后可查询余额'}
+          </p>
+          {balance && !hasBalance && !refreshingBalance && <span className="balance-checked">查询于 {formatDate(balance.checkedAt)}</span>}
+        </div>
+      )}
+      {site.credentialConfigured && site.credentialExpiresAt && (
+        <p className={`credential-expiry ${credentialExpired ? 'credential-expired' : ''}`}>
+          <Clock3 size={12} />{credentialExpired ? site.hasRefreshToken ? '令牌已过期，将尝试自动续期' : '令牌已过期，请更新 auth_token' : `令牌有效期至 ${formatDate(site.credentialExpiresAt)}`}
+        </p>
+      )}
+
       <div className="site-card-actions">
-        {site.mode !== 'bookmark' && (
+        {isCheckinSite(site) && (
           <button
             type="button"
             className="button button-primary button-small"
@@ -190,6 +235,11 @@ export function SiteCard({
           >
             {isRunning ? <LoaderCircle className="spin" size={15} /> : <Play size={14} fill="currentColor" />}
             {isRunning ? '运行中' : site.mode === 'login' ? '领取奖励' : '立即签到'}
+          </button>
+        )}
+        {site.mode === 'account' && (
+          <button type="button" className="button button-primary button-small" onClick={() => onRefreshBalance(site)} disabled={busy || !site.enabled || !site.credentialConfigured}>
+            <RefreshCw size={14} className={refreshingBalance ? 'spin' : undefined} />{refreshingBalance ? '查询中' : '刷新余额'}
           </button>
         )}
         {site.mode === 'bookmark' ? (
@@ -229,6 +279,18 @@ function adapterForUrl(value: string) {
   }
 }
 
+function protocolForUrl(value: string): CheckinProtocol {
+  try {
+    const origin = new URL(value).origin
+    if (origin === 'https://jarvisai.to') return 'jarvis'
+    if (origin === 'https://sub.omniai.cc') return 'omniai'
+    if (origin === 'https://apikey.casa') return 'casa'
+  } catch {
+    return 'sub2api'
+  }
+  return 'sub2api'
+}
+
 export function SiteEditorModal({
   site,
   busy,
@@ -251,7 +313,8 @@ export function SiteEditorModal({
   const [successValue, setSuccessValue] = useState(JSON.stringify(site?.checkinConfig?.successValue === undefined ? true : site.checkinConfig.successValue))
   const [error, setError] = useState('')
   const adapter = adapterForUrl(url)
-  const effectiveProtocol = protocol === 'agentrouter' || (protocol === 'auto' && adapter !== 'sub2api') ? 'sub2api' : protocol
+  const usePreset = protocol === 'agentrouter' || (protocol === 'auto' && (adapter !== 'sub2api' || mode === 'account')) || (protocol === 'custom' && mode === 'account')
+  const effectiveProtocol = usePreset ? protocolForUrl(url) : protocol
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -272,7 +335,7 @@ export function SiteEditorModal({
       let checkinConfig: CheckinConfig | null = null
       if (mode === 'login') {
         if (adapter !== 'agentrouter' || site?.checkinConfig) checkinConfig = { protocol: 'agentrouter' }
-      } else if (mode === 'checkin' && effectiveProtocol !== 'auto') {
+      } else if ((mode === 'checkin' || mode === 'account') && effectiveProtocol !== 'auto') {
         if (effectiveProtocol === 'custom') {
           let parsedValue: unknown
           try {
@@ -327,21 +390,24 @@ export function SiteEditorModal({
         <select id="site-mode" value={mode} onChange={(event) => setMode(event.target.value as SiteMode)}>
           <option value="bookmark">仅收藏，不执行签到</option>
           <option value="checkin">每日签到</option>
+          <option value="account">仅查询余额</option>
           <option value="login">重新登录领取奖励</option>
         </select>
-        {mode === 'checkin' && (
+        {(mode === 'checkin' || mode === 'account') && (
           <>
-            <label className="field-label" htmlFor="site-protocol">签到协议</label>
+            <label className="field-label" htmlFor="site-protocol">{mode === 'account' ? '余额协议' : '签到协议'}</label>
             <select id="site-protocol" value={effectiveProtocol} onChange={(event) => setProtocol(event.target.value as CheckinProtocol | 'auto')}>
-              {adapter === 'sub2api' && <option value="auto">使用此网站的内置适配</option>}
-              <option value="sub2api">Sub2API · /api/v1/user/checkin</option>
-              <option value="omniai">OmniAI 日历 · /api/checkin</option>
-              <option value="casa">兑换签到 · /api/v1/redeem/checkin</option>
-              <option value="newapi">New API · /api/user/checkin</option>
-              <option value="custom">自定义签到接口</option>
+              {mode === 'checkin' && adapter === 'sub2api' && <option value="auto">使用此网站的内置适配</option>}
+              <option value="sub2api">{mode === 'account' ? 'Sub2API 账户' : 'Sub2API · /api/v1/user/checkin'}</option>
+              <option value="omniai">{mode === 'account' ? 'OmniAI 账户' : 'OmniAI 日历 · /api/checkin'}</option>
+              <option value="casa">{mode === 'account' ? '兑换签到账户' : '兑换签到 · /api/v1/redeem/checkin'}</option>
+              <option value="jarvis">{mode === 'account' ? '贾维斯账户' : '贾维斯福利签到 · /perks/api/checkin'}</option>
+              <option value="newapi">{mode === 'account' ? 'New API 账户' : 'New API · /api/user/checkin'}</option>
+              {mode === 'checkin' && <option value="custom">自定义签到接口</option>}
             </select>
-            <p className="field-help">按照网站实际接口选择协议，保存后配置登录凭据。</p>
-            {effectiveProtocol === 'custom' && (
+            <p className="field-help">{mode === 'account' ? '保存后配置凭据，可查询余额。此方式不执行签到。' : '按照网站实际接口选择协议，保存后配置登录凭据。'}</p>
+            {mode === 'checkin' && effectiveProtocol === 'jarvis' && <a className="credential-open-link" href="https://jarvisai.to/perks/" target="_blank" rel="noopener noreferrer">打开贾维斯福利页 <ArrowUpRight size={13} /></a>}
+            {mode === 'checkin' && effectiveProtocol === 'custom' && (
               <div className="custom-checkin-fields">
                 <label className="field-label" htmlFor="checkin-path">签到接口路径</label>
                 <input id="checkin-path" value={path} onChange={(event) => setPath(event.target.value)} placeholder="/api/checkin" maxLength={1000} required />
@@ -368,7 +434,7 @@ export function SiteEditorModal({
           </>
         )}
         {mode === 'login' && <p className="field-help">适用于 AgentRouter 兼容的账号密码登录接口，奖励需网站返回确认。使用第三方登录或验证码时请打开原站处理。</p>}
-        {site?.credentialConfigured && <p className="field-help">更改网站地址、签到协议或管理方式后，需要重新配置凭据。</p>}
+        {site?.credentialConfigured && <p className="field-help">更改网站地址或授权协议后，需要重新配置凭据。相同账户切换为仅查余额时保留凭据。</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="modal-actions">
           <button type="button" className="button button-quiet" onClick={onClose} disabled={busy}>取消</button>
@@ -511,6 +577,7 @@ export function CredentialsModal({
               <>
                 <label className="field-label" htmlFor="credential-refresh">刷新令牌 <span className="optional-label">可选</span></label>
                 <input id="credential-refresh" type="password" value={refreshToken} onChange={(event) => setRefreshToken(event.target.value)} autoComplete="new-password" placeholder="粘贴 refresh_token，没有可留空" />
+                <p className="field-help">网站未提供此字段时可留空，登录令牌过期后需要重新更新。</p>
               </>
             )}
             <a className="credential-open-link" href={site.url} target="_blank" rel="noopener noreferrer">打开 {site.name} 登录 <ArrowUpRight size={13} /></a>
@@ -519,7 +586,7 @@ export function CredentialsModal({
               {flexibleAuthentication ? (
                 <ol>
                   <li>在自己的浏览器中打开并登录 {site.name}。</li>
-                  <li>按 F12 打开开发者工具，在「网络 / Network」中找到网站自己的签到请求。</li>
+                  <li>按 F12 打开开发者工具，在「网络 / Network」中找到网站已登录的{site.mode === 'account' ? '账户' : '签到'}请求。</li>
                   <li>根据请求头选择授权方式，复制 <code>Authorization</code> 中的 Bearer 登录令牌或 <code>Cookie</code> 的值。如有 <code>New-API-User</code>，填入用户 ID。</li>
                 </ol>
               ) : (
@@ -535,7 +602,7 @@ export function CredentialsModal({
         {error && <p className="form-error" role="alert">{error}</p>}
         {confirmClear && (
           <div className="inline-confirm" role="alertdialog" aria-label="确认清除凭据">
-            <div><strong>清除已保存的凭据？</strong><p>此站点将无法继续执行签到。</p></div>
+            <div><strong>清除已保存的凭据？</strong><p>此站点将无法继续{site.mode === 'account' ? '查询余额' : '签到或查询余额'}。</p></div>
             <div className="inline-confirm-actions">
               <button type="button" className="button button-quiet button-small" onClick={() => setConfirmClear(false)}>取消</button>
               <button type="button" className="button button-danger button-small" disabled={busy} onClick={() => void clear()}>确认清除</button>

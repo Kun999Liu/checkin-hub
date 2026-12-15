@@ -130,9 +130,9 @@ test('manual execution ignores other users site IDs and deduplicates only the ow
     assert.equal(upstream.mock.callCount(), 0);
     assert.equal((await runCheckins(env, 'manual', [first.id], 'manual-a')).results[0].status, 'already');
     assert.equal((await runCheckins(env, 'manual', [second.id], 'manual-b')).results[0].status, 'already');
-    assert.equal(upstream.mock.callCount(), 2);
+    assert.equal(upstream.mock.callCount(), 4);
     assert.equal((await runCheckins(env, 'manual', [first.id], 'manual-a')).results[0].status, 'already');
-    assert.equal(upstream.mock.callCount(), 2);
+    assert.equal(upstream.mock.callCount(), 5);
     const stored = await env.DB.prepare('SELECT owner_id, site_id FROM runs WHERE site_id IN (?, ?) ORDER BY site_id').bind(first.id, second.id).all();
     assert.deepEqual(stored.results.map((row) => ({ ...row })), [
       { owner_id: 'manual-a', site_id: first.id }, { owner_id: 'manual-b', site_id: second.id },
@@ -161,16 +161,16 @@ test('scheduled runs use each active account own Shanghai hour and disable inact
     await runScheduled(env, Date.parse(`${day}T08:00:00+08:00`));
     assert.deepEqual(calls, []);
     await runScheduled(env, Date.parse(`${day}T09:00:00+08:00`));
-    assert.deepEqual(calls, [`Bearer test-token-${early.id}`]);
+    assert.deepEqual(calls, [`Bearer test-token-${early.id}`, `Bearer test-token-${early.id}`]);
     await runScheduled(env, Date.parse(`${day}T10:00:00+08:00`));
-    assert.equal(calls.length, 1);
-    await runScheduled(env, Date.parse(`${day}T11:00:00+08:00`));
-    assert.deepEqual(calls, [`Bearer test-token-${early.id}`, `Bearer test-token-${late.id}`]);
-    await runScheduled(env, Date.parse(`${day}T12:00:00+08:00`));
     assert.equal(calls.length, 2);
+    await runScheduled(env, Date.parse(`${day}T11:00:00+08:00`));
+    assert.deepEqual(calls, [`Bearer test-token-${early.id}`, `Bearer test-token-${early.id}`, `Bearer test-token-${late.id}`, `Bearer test-token-${late.id}`]);
+    await runScheduled(env, Date.parse(`${day}T12:00:00+08:00`));
+    assert.equal(calls.length, 4);
     const blocked = await runSite(env, disabled, 'manual');
     assert.equal(blocked.status, 'failed');
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 4);
     const disabledRuns = await env.DB.prepare('SELECT COUNT(*) AS count FROM runs WHERE owner_id = ?').bind('schedule-disabled').first<{ count: number }>();
     assert.equal(disabledRuns?.count, 0);
     const earlyRuns = (await getDashboard(env, 'schedule-early')).runs;

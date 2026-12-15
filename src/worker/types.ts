@@ -25,7 +25,7 @@ export interface PublicUser {
 }
 
 export type Status = 'idle' | 'running' | 'success' | 'already' | 'failed' | 'needs_auth' | 'needs_action';
-export type Mode = 'checkin' | 'login' | 'bookmark';
+export type Mode = 'checkin' | 'login' | 'bookmark' | 'account';
 export type Adapter = 'sub2api' | 'agentrouter' | 'http' | 'none';
 
 export interface SiteRow {
@@ -40,6 +40,7 @@ export interface SiteRow {
   auto_enabled: number;
   credential: string | null;
   credential_kind: 'bearer' | 'cookie' | 'password' | null;
+  credential_expires_at?: string | null;
   has_refresh_token: number;
   user_id: string | null;
   created_at: string;
@@ -71,6 +72,33 @@ export interface CheckinResult {
   status: Exclude<Status, 'idle' | 'running'>;
   message: string;
   credential?: Credential;
+}
+
+export interface BalanceResult {
+  status: 'success' | 'needs_auth' | 'needs_action' | 'failed';
+  message: string;
+  value?: number;
+  currency?: 'USD' | 'quota';
+  credential?: Credential;
+}
+
+export interface BalanceRow {
+  site_id: string;
+  owner_id: string;
+  value: number | null;
+  currency: 'USD' | 'quota' | null;
+  status: BalanceResult['status'];
+  message: string;
+  checked_at: string;
+}
+
+export interface BalanceSnapshot {
+  siteId: string;
+  value: number | null;
+  currency: 'USD' | 'quota' | null;
+  status: BalanceResult['status'];
+  message: string;
+  checkedAt: string;
 }
 
 export type Requester = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;

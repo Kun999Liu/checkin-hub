@@ -1,6 +1,6 @@
 import type { CheckinConfig } from '../shared/checkin'
 
-export type SiteMode = 'checkin' | 'login' | 'bookmark'
+export type SiteMode = 'checkin' | 'login' | 'bookmark' | 'account'
 export type SiteAdapter = 'sub2api' | 'agentrouter' | 'http' | 'none'
 export type SiteStatus = 'idle' | 'running' | 'success' | 'already' | 'failed' | 'needs_auth' | 'needs_action'
 export type TodayStatus = Exclude<SiteStatus, 'idle'> | null
@@ -17,12 +17,24 @@ export interface Site {
   credentialConfigured: boolean
   credentialKind: 'bearer' | 'cookie' | 'password' | null
   hasRefreshToken: boolean
+  balanceSupported: boolean
+  credentialExpiresAt: string | null
+  balance: Balance | null
   userId: string | null
   status: SiteStatus
   lastRunAt: string | null
   lastSuccessAt: string | null
   lastMessage: string | null
   todayStatus: TodayStatus
+}
+
+export interface Balance {
+  siteId: string
+  status: 'success' | 'needs_auth' | 'needs_action' | 'failed'
+  message: string
+  value: number | null
+  currency: 'USD' | 'quota' | null
+  checkedAt: string
 }
 
 export interface Run {

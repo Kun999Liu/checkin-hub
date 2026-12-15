@@ -1,4 +1,4 @@
-import type { Adapter, Mode } from './types';
+import type { Adapter, Mode, SiteRow } from './types';
 import { checkinConfigSchema, validatePublicSiteUrl, type CheckinConfig } from '../shared/checkin';
 
 const adapters: Record<string, Adapter> = {
@@ -14,6 +14,13 @@ export function readCheckinConfig(value: string | null | undefined): CheckinConf
   return value ? checkinConfigSchema.parse(JSON.parse(value)) : null;
 }
 
+export function supportsBalance(site: SiteRow): boolean {
+  if (site.mode === 'bookmark') return false;
+  if (site.adapter === 'sub2api') return true;
+  const config = readCheckinConfig(site.checkin_config);
+  return site.adapter === 'http' && ['sub2api', 'omniai', 'casa', 'jarvis', 'newapi'].includes(config?.protocol ?? '');
+}
+
 export function resolveSite(value: string, mode: Mode, config?: CheckinConfig | null): { url: string; adapter: Adapter } {
   const url = new URL(value);
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error('请使用不含账号密码的 HTTPS 网站地址');
@@ -25,10 +32,22 @@ export function resolveSite(value: string, mode: Mode, config?: CheckinConfig | 
     } catch (error) {
       throw new SiteValidationError(error instanceof Error ? error.message : '请使用有效的公网 HTTPS 网站地址');
     }
+    if (mode === 'account') {
+      if (!['sub2api', 'omniai', 'casa', 'jarvis', 'newapi'].includes(normalized.protocol)) {
+        throw new SiteValidationError('该网站所选协议尚不支持余额查询');
+      }
+      return { url: url.origin, adapter: 'http' };
+    }
     if ((normalized.protocol === 'agentrouter') !== (mode === 'login')) {
       throw new SiteValidationError('该网站与所选签到方式不匹配');
     }
     return { url: url.origin, adapter: normalized.protocol === 'agentrouter' ? 'agentrouter' : 'http' };
+  }
+  if (mode === 'account') {
+    validatePublicSiteUrl(value);
+    const adapter = adapters[url.origin];
+    if (adapter === 'sub2api') return { url: url.origin, adapter };
+    throw new SiteValidationError('该网站查询余额需要先选择支持的余额协议');
   }
   const adapter = adapters[url.origin];
   if (!adapter) throw new Error('该网站尚未适配自动签到，请先作为网站记录添加');

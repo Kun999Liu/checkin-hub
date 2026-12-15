@@ -221,11 +221,11 @@ test('scheduled runs respect Shanghai hour, opt-in, failed manual attempts and d
     await runScheduled(env, Date.parse(`${day}T08:00:00+08:00`));
     assert.equal(upstream.mock.callCount(), 0);
     await runScheduled(env, Date.parse(`${day}T09:00:00+08:00`));
-    assert.equal(upstream.mock.callCount(), 2);
+    assert.equal(upstream.mock.callCount(), 3);
     const run: any = await database.prepare("SELECT status, trigger FROM runs WHERE site_id = ? AND trigger = 'scheduled'").bind(id).first();
     assert.deepEqual({ ...run }, { status: 'success', trigger: 'scheduled' });
     await runScheduled(env, Date.parse(`${day}T10:00:00+08:00`));
-    assert.equal(upstream.mock.callCount(), 2);
+    assert.equal(upstream.mock.callCount(), 3);
   } finally {
     upstream.mock.restore();
   }
@@ -262,7 +262,7 @@ test('configured public sites accept encrypted authentication and join manual ch
     try {
       const result = await runCheckins({ DB: database, ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64') } as Env, 'manual', [id]);
       assert.equal(result.results[0].status, 'success');
-      assert.equal(upstream.mock.callCount(), 1);
+      assert.ok(upstream.mock.callCount() >= 2);
     } finally {
       upstream.mock.restore();
     }

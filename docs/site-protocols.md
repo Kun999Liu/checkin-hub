@@ -1,6 +1,6 @@
 # 站点协议调查
 
-调查时间为 2026-12-14。依据为站点公开页面、公开设置和部署中的前端 JavaScript，无需用户凭证。
+调查时间为 2026-12-14 至 2026-12-15。依据为站点公开页面、公开设置和部署中的前端 JavaScript，无需用户凭证。
 
 | 站点 | 查询 | 执行 | 成功确认 |
 | --- | --- | --- | --- |
@@ -8,6 +8,7 @@
 | OmniAI | GET /api/checkin/status | POST /api/checkin，无请求体 | code 为 0，data.amount 为有限数字，checked_in 不为 false |
 | 大肥鱼 | GET /api/v1/redeem/checkin | POST 同一路径，无请求体 | code 为 0，data.checked_in 为 true |
 | AgentRouter | 登录结果 | POST /api/user/login?turnstile= | success 为 true，data.checked_in 为 true |
+| 贾维斯公益站 | GET /perks/api/status | POST /perks/api/checkin | 再次查询状态，checkin.done 为 true |
 
 前三站认证为 Bearer，主站令牌轮换调用 POST /api/v1/auth/refresh，JSON 字段为 refresh_token。响应 data 中 access_token 供下一次请求使用，refresh_token 在返回时一同保存。
 
@@ -28,4 +29,8 @@ AgentRouter 使用账号密码重新登录。Cookie 访问用户资料无法证�
 
 KeyRuo 的公开 Dashboard 使用 `claimed_today`、领取后返回 `status`，布局模块调用 GET 和 POST `/user/checkin`，全局请求基址为 `/api/v1`，可选择 Sub2API 协议。[Dashboard](https://keyruo.com/assets/DashboardView-COR9jHtG.js) 和 [请求实现](https://keyruo.com/assets/AppLayout.vue_vue_type_script_setup_true_lang-DxvWb2o6.js)。
 
-jarvisai.to 和 sub.kunsubapi.com 的公开客户端使用 `auth_token`、`refresh_token` 和 Bearer 认证，用户 Dashboard 与兑换页未观察到签到调用，尚不能确认网站提供签到功能。[JarvisAI 客户端](https://jarvisai.to/assets/index-lIhntN2u.js) 和 [KunSubAPI 客户端](https://sub.kunsubapi.com/assets/index-lIhntN2u.js)。
+贾维斯公益站使用独立福利页面。签到接口直接返回 JSON，查询状态的 `checkin.done` 为今日完成标记。提交签到后再次查询该状态确认完成，金额为零且 `capped` 为 true 时表示额度封顶，仍可记录签到成功。已有贾维斯 Sub2API 配置兼容此福利接口。[贾维斯福利页面](https://jarvisai.to/perks/)。
+
+sub.kunsubapi.com 的公开客户端使用 `auth_token`、`refresh_token` 和 Bearer 认证，用户 Dashboard 与兑换页未观察到签到调用，尚不能确认网站提供签到功能。[KunSubAPI 客户端](https://sub.kunsubapi.com/assets/index-lIhntN2u.js)。
+
+Sub2API 账户余额使用 GET `/api/v1/auth/me`，要求 `code` 为 0，且 `data.balance` 为有限数字，单位为美元。New API 使用 GET `/api/user/self`，要求 `success` 为 true，且 `data.quota` 为有限数字，按原始额度显示。缺少余额字段的响应视为查询失败。

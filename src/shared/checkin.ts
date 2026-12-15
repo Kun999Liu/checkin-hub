@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const checkinProtocols = ['sub2api', 'omniai', 'casa', 'newapi', 'agentrouter', 'custom'] as const;
+export const checkinProtocols = ['sub2api', 'omniai', 'casa', 'jarvis', 'newapi', 'agentrouter', 'custom'] as const;
 export type CheckinProtocol = typeof checkinProtocols[number];
 
 export interface CheckinConfig {

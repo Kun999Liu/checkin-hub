@@ -1,7 +1,7 @@
 import { resolveSite } from './sites';
 import { checkinConfigSchema, resolveCheckinPath } from '../shared/checkin';
 import type { CheckinConfig, CheckinProtocol } from '../shared/checkin';
-import type { CheckinResult, Credential, Requester, SiteRow } from './types';
+import type { BalanceResult, CheckinResult, Credential, Requester, SiteRow } from './types';
 
 const REQUEST_TIMEOUT_MS = 12_000;
 
@@ -173,6 +173,9 @@ function failedApiReply(reply: ApiReply, context: RunContext, duplicateOnConflic
   if (reply.response.status === 401) {
     return resultWithCredential(context, 'needs_auth', '登录已过期，请更新凭据');
   }
+  if (reply.response.status === 404 || reply.response.status === 405) {
+    return resultWithCredential(context, 'needs_action', `所选签到接口不存在或请求方式不受支持（HTTP ${reply.response.status}），请检查签到协议`);
+  }
   if (!reply.isJson) {
     return resultWithCredential(context, 'failed', '签到服务返回了无法识别的响应');
   }
@@ -230,6 +233,102 @@ async function executeSub2Api(
   if (!claimConfirmed) return resultWithCredential(context, 'failed', '站点未确认签到完成，请刷新网站核实');
 
   return resultWithCredential(context, 'success', amountMessage(claimData, '签到成功，奖励'));
+}
+
+function jarvisFailure(reply: ApiReply, context: RunContext): CheckinResult | null {
+  if (!reply.response) return resultWithCredential(context, 'failed', '无法连接贾维斯福利服务，请稍后重试');
+  if (reply.response.status === 401) return resultWithCredential(context, 'needs_auth', '贾维斯登录已过期，请更新登录令牌');
+  if (reply.response.status === 403 || reply.response.status === 429 || isCaptchaReply(reply)) {
+    return resultWithCredential(context, 'needs_action', '贾维斯福利服务要求验证或当前账号不可签到，请打开福利页面处理');
+  }
+  if (reply.response.status === 404 || reply.response.status === 405) {
+    return resultWithCredential(context, 'needs_action', '贾维斯福利签到接口不存在，请检查网站地址与福利协议');
+  }
+  if (!reply.response.ok || !reply.isJson || !isRecord(reply.body)) {
+    return resultWithCredential(context, 'failed', '贾维斯福利服务未返回有效的签到响应');
+  }
+  if (Object.hasOwn(reply.body, 'error') || reply.body.success === false) {
+    return resultWithCredential(context, 'needs_action', '贾维斯福利服务拒绝了签到请求，请打开福利页面核实');
+  }
+  return null;
+}
+
+async function executeJarvis(credential: Credential, request: Requester, base: string): Promise<CheckinResult> {
+  if (credential.kind !== 'bearer' || !credential.value) return { status: 'needs_auth', message: '请保存贾维斯的 Bearer 登录令牌' };
+  const context: RunContext = { credential, refreshed: false };
+  const status = await requestSub2Api(request, base, '/perks/api/status', 'GET', context);
+  const statusFailure = jarvisFailure(status, context);
+  if (statusFailure) return statusFailure;
+  const state = status.body as Record<string, unknown>;
+  if (isRecord(state.user) && state.user.banned === true) {
+    return resultWithCredential(context, 'needs_action', '贾维斯账号已停用，请打开网站核实');
+  }
+  if (!isRecord(state.checkin) || typeof state.checkin.done !== 'boolean') {
+    return resultWithCredential(context, 'failed', '贾维斯福利签到状态格式无法识别');
+  }
+  if (state.checkin.done) return resultWithCredential(context, 'already', '贾维斯今天已经签到');
+
+  const claim = await requestSub2Api(request, base, '/perks/api/checkin', 'POST', context);
+  const claimFailure = jarvisFailure(claim, context);
+  if (claimFailure && claim.response?.status !== 409) return claimFailure;
+
+  const confirmed = await requestSub2Api(request, base, '/perks/api/status', 'GET', context);
+  const confirmationFailure = jarvisFailure(confirmed, context);
+  if (confirmationFailure) return confirmationFailure;
+  if (!isRecord(confirmed.body) || !isRecord(confirmed.body.checkin) || confirmed.body.checkin.done !== true) {
+    return resultWithCredential(context, 'failed', '贾维斯未确认今日签到完成，请打开福利页面核实');
+  }
+  if (claim.response?.status === 409) return resultWithCredential(context, 'already', '贾维斯今天已经签到');
+  const result = claim.body as Record<string, unknown>;
+  if (result.capped === true && result.amount === 0) {
+    return resultWithCredential(context, 'success', '贾维斯签到已确认，今日额度已封顶，连续签到已记录');
+  }
+  if (typeof result.amount !== 'number' || !Number.isFinite(result.amount) || result.amount < 0) {
+    return resultWithCredential(context, 'success', '贾维斯已确认今日签到完成');
+  }
+  return resultWithCredential(context, 'success', `贾维斯签到成功，奖励 $${result.amount}`);
+}
+
+export async function queryBalance(site: SiteRow, credential: Credential, request: Requester = fetch): Promise<BalanceResult> {
+  let base: string;
+  let protocol: string;
+  try {
+    const config = site.checkin_config ? checkinConfigSchema.parse(JSON.parse(site.checkin_config)) : undefined;
+    const resolved = resolveSite(site.url, site.mode, config);
+    if (resolved.adapter !== site.adapter || site.mode === 'bookmark') throw new Error('Unsupported balance configuration');
+    base = resolved.url;
+    protocol = config?.protocol ?? (site.adapter === 'sub2api' ? 'sub2api' : site.adapter);
+  } catch {
+    return { status: 'needs_action', message: '此网站尚未配置支持的余额协议' };
+  }
+  if (['sub2api', 'omniai', 'casa', 'jarvis'].includes(protocol)) {
+    if (credential.kind !== 'bearer' || !credential.value) return { status: 'needs_auth', message: '余额查询需要后台登录令牌' };
+    const context: RunContext = { credential, refreshed: false };
+    const reply = await requestSub2Api(request, base, '/api/v1/auth/me', 'GET', context);
+    const failure = failedApiReply(reply, context, false);
+    if (failure) return { status: failure.status === 'already' || failure.status === 'success' ? 'failed' : failure.status, message: failure.message.replace(/签到/g, '余额查询'), credential: context.credential };
+    const data = dataFrom(reply);
+    if (!data || typeof data.balance !== 'number' || !Number.isFinite(data.balance)) {
+      return { status: 'failed', message: '余额接口未返回有效金额，请打开网站核实', credential: context.credential };
+    }
+    return { status: 'success', message: '余额已更新', value: data.balance, currency: 'USD', credential: context.credential };
+  }
+  if (protocol === 'newapi') {
+    if (!['bearer', 'cookie'].includes(credential.kind) || !credential.value) return { status: 'needs_auth', message: '余额查询需要登录令牌或 Cookie' };
+    const headers = new Headers({ Accept: 'application/json' });
+    headers.set(credential.kind === 'cookie' ? 'Cookie' : 'Authorization', credential.kind === 'cookie' ? credential.value : `Bearer ${credential.value}`);
+    if (credential.userId) headers.set('New-Api-User', credential.userId);
+    const reply = await fetchJson(request, `${base}/api/user/self`, { method: 'GET', headers });
+    if (!reply.response) return { status: 'failed', message: '无法连接余额查询服务，请稍后重试' };
+    if (reply.response.status === 401) return { status: 'needs_auth', message: '登录已过期，请更新凭据' };
+    if (reply.response.status === 403 || reply.response.status === 429 || isCaptchaReply(reply)) return { status: 'needs_action', message: '网站要求验证或用户 ID，请打开网站核实' };
+    if (!reply.response.ok || !isRecord(reply.body) || reply.body.success !== true || !isRecord(reply.body.data)
+      || typeof reply.body.data.quota !== 'number' || !Number.isFinite(reply.body.data.quota)) {
+      return { status: 'failed', message: '余额接口未返回有效额度，请检查所选协议' };
+    }
+    return { status: 'success', message: '可用额度已更新', value: reply.body.data.quota, currency: 'quota' };
+  }
+  return { status: 'needs_action', message: '此网站的授权方式暂不支持余额查询' };
 }
 
 function valueAtPath(body: unknown, path: string): unknown {
@@ -340,6 +439,14 @@ export async function executeAdapter(
 
   if (resolved.adapter !== site.adapter) {
     return { status: 'needs_action', message: '站点适配配置无效，请重新检查站点设置' };
+  }
+
+  if (site.mode !== 'checkin' && site.mode !== 'login') {
+    return { status: 'needs_action', message: '此网站只查询余额或保存网址，不执行签到' };
+  }
+
+  if (config?.protocol === 'jarvis' || (resolved.url === 'https://jarvisai.to' && config?.protocol === 'sub2api')) {
+    return executeJarvis(credential, request, resolved.url);
   }
 
   if (site.adapter === 'agentrouter') {

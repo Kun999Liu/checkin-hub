@@ -186,6 +186,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .button-danger-quiet:hover:not(:disabled) { background: #fff0ee; }
 .button-small { min-height: 33px; padding: 0 11px; border-radius: 7px; font-size: 11px; }
 .header-add { min-height: 40px; }
+.overview-header-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
+.header-balance { min-height: 40px; }
 
 .metrics-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 15px; margin-bottom: 17px; }
 .metric-card { display: flex; align-items: flex-start; gap: 13px; min-height: 117px; padding: 18px 17px; border: 1px solid #e7eeeb; border-radius: 12px; background: var(--paper); box-shadow: var(--shadow-card); }
@@ -254,6 +256,17 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .credential-ready { color: #548779; }
 .credential-missing { color: #a17c4c; }
 .site-message { min-height: 34px; display: -webkit-box; overflow: hidden; margin: 9px 0 11px; color: #78898e; font-size: 10px; line-height: 1.6; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.site-balance { margin: 0 0 13px; padding: 10px 12px; border: 1px solid #e4eeea; border-radius: 9px; background: #f7fbf9; }
+.site-balance-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #728a8e; font-size: 11px; }
+.balance-refresh { width: 24px; height: 24px; margin: -3px -4px -3px 0; color: #628b80; }
+.balance-value, .balance-placeholder { display: block; overflow-wrap: anywhere; margin-top: 4px; color: #23564e; font-size: 21px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.balance-placeholder { color: #9aaaaa; }
+.balance-detail { margin: 4px 0 0; color: #819698; font-size: 10px; line-height: 1.5; }
+.balance-error { color: #a56f30; }
+.balance-checked { display: block; margin-top: 3px; color: #98a6a6; font-size: 10px; }
+.credential-expiry { display: flex; align-items: flex-start; gap: 4px; margin: -2px 0 11px; color: #8b9b9d; font-size: 10px; line-height: 1.5; }
+.credential-expiry svg { flex: 0 0 auto; margin-top: 1px; }
+.credential-expired { color: #a57536; }
 .site-card-actions { display: flex; align-items: center; gap: 7px; margin-top: auto; }
 .site-card-actions .button { min-height: 31px; padding: 0 9px; font-size: 10px; }
 .site-card-actions .button-primary { flex: 1; }
@@ -515,6 +528,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .mobile-topbar .icon-button { margin-left: auto; }
   .main-content { margin-left: 0; padding: 24px 18px 86px; }
   .page-header { align-items: center; margin-bottom: 23px; }
+  .page-header:has(.overview-header-actions) { flex-wrap: wrap; gap: 12px; }
+  .overview-header-actions { flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+  .header-balance { min-height: 36px; padding: 0 10px; font-size: 11px; }
   .breadcrumb { display: none; }
   .page-header h1 { margin-top: 0; font-size: 24px; }
   .page-header p { max-width: 280px; font-size: 12px; line-height: 1.5; }

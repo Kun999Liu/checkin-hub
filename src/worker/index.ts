@@ -4,21 +4,41 @@ import { accountPasswordMatches, createUserSession, encryptCredential, getSessio
 import { readCheckinConfig, resolveSite, SiteValidationError } from './sites';
 import { checkinConfigSchema } from '../shared/checkin';
 import { defaultSites } from '../shared/default-sites';
+import { getTokenExpiry } from '../shared/token';
 import { getDashboard, getSettings, getSite } from './store';
 import { runCheckins, runScheduled } from './runner';
+import { refreshBalances } from './balances';
 import type { Env, UserRow } from './types';
 
 const app = new Hono<{ Bindings: Env; Variables: { user: UserRow } }>();
 const usernameSchema = z.string().min(3).max(32).regex(/^[a-z0-9_.-]+$/);
 const passwordSchema = z.string().min(12).max(128);
+const balanceProtocols: Record<string, 'sub2api' | 'omniai' | 'casa' | 'jarvis'> = {
+  'https://xingchiapi.com': 'sub2api',
+  'https://sub.omniai.cc': 'omniai',
+  'https://apikey.casa': 'casa',
+  'https://jarvisai.to': 'jarvis',
+};
+
+function defaultAccountConfig(url: string) {
+  return { protocol: balanceProtocols[new URL(url).origin] ?? 'sub2api' };
+}
 
 function publicUser(user: Pick<UserRow, 'id' | 'username' | 'role'>) {
   return { id: user.id, username: user.username, role: user.role };
 }
+
+function balanceProtocolIdentity(url: string, config: ReturnType<typeof readCheckinConfig>) {
+  if (config && Object.keys(config).length !== 1) return JSON.stringify(config);
+  const origin = new URL(url).origin;
+  if (origin === 'https://jarvisai.to' && (!config || ['sub2api', 'jarvis'].includes(config.protocol))) return 'jarvis';
+  if (config) return config.protocol;
+  return balanceProtocols[origin] ?? null;
+}
 const siteSchema = z.object({
   name: z.string().trim().min(1).max(60),
   url: z.string().trim().max(1000),
-  mode: z.enum(['checkin', 'login', 'bookmark']),
+  mode: z.enum(['checkin', 'login', 'bookmark', 'account']),
   enabled: z.boolean().optional(),
   autoEnabled: z.boolean().optional(),
   checkinConfig: checkinConfigSchema.nullable().optional(),
@@ -147,11 +167,11 @@ app.post('/api/sites', async (context) => {
   const ownerId = context.get('user').id;
   const count = await context.env.DB.prepare('SELECT COUNT(*) AS count FROM sites WHERE owner_id = ?').bind(ownerId).first<{ count: number }>();
   if ((count?.count ?? 0) >= 50) return context.json({ error: '个人面板最多保存 50 个网站' }, 400);
-  const checkinConfig = body.mode === 'bookmark' ? null : body.checkinConfig ?? null;
+  const checkinConfig = body.mode === 'bookmark' ? null : body.checkinConfig ?? (body.mode === 'account' ? defaultAccountConfig(body.url) : null);
   const resolved = resolveSite(body.url, body.mode, checkinConfig);
   const id = crypto.randomUUID();
   await context.env.DB.prepare('INSERT INTO sites(id, owner_id, name, url, mode, adapter, checkin_config, enabled, auto_enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(id, ownerId, body.name, resolved.url, body.mode, resolved.adapter, checkinConfig ? JSON.stringify(checkinConfig) : null, Number(body.enabled ?? true), Number(body.mode !== 'bookmark' && (body.autoEnabled ?? false)), new Date().toISOString()).run();
+    .bind(id, ownerId, body.name, resolved.url, body.mode, resolved.adapter, checkinConfig ? JSON.stringify(checkinConfig) : null, Number(body.enabled ?? true), Number(['checkin', 'login'].includes(body.mode) && (body.autoEnabled ?? false)), new Date().toISOString()).run();
   return context.json({ id }, 201);
 });
 
@@ -161,21 +181,25 @@ app.put('/api/sites/:id', async (context) => {
   if (!site) return context.json({ error: '网站不存在' }, 404);
   const patch = siteSchema.partial().parse(await context.req.json());
   const body = { name: site.name, url: site.url, mode: site.mode, enabled: Boolean(site.enabled), autoEnabled: Boolean(site.auto_enabled), checkinConfig: readCheckinConfig(site.checkin_config), ...patch };
-  const checkinConfig = body.mode === 'bookmark' ? null : body.checkinConfig ?? null;
+  const checkinConfig = body.mode === 'bookmark' ? null : body.checkinConfig ?? (body.mode === 'account' ? defaultAccountConfig(body.url) : null);
   const resolved = resolveSite(body.url, body.mode, checkinConfig);
   const serializedConfig = checkinConfig ? JSON.stringify(checkinConfig) : null;
-  const configurationChanged = resolved.url !== site.url || site.adapter !== resolved.adapter || body.mode !== site.mode || serializedConfig !== (site.checkin_config ?? null);
+  const accountModeChange = ['checkin', 'account'].includes(body.mode) && ['checkin', 'account'].includes(site.mode);
+  const sameBalanceProtocol = accountModeChange && balanceProtocolIdentity(body.url, checkinConfig) === balanceProtocolIdentity(site.url, readCheckinConfig(site.checkin_config));
+  const configurationChanged = resolved.url !== site.url || (!sameBalanceProtocol && site.adapter !== resolved.adapter)
+    || (!accountModeChange && body.mode !== site.mode) || (!sameBalanceProtocol && serializedConfig !== (site.checkin_config ?? null));
   const clearCredential = configurationChanged || body.mode === 'bookmark';
   let statement: D1PreparedStatement;
   if (clearCredential) {
-    statement = context.env.DB.prepare('UPDATE sites SET name = ?, url = ?, mode = ?, adapter = ?, checkin_config = ?, enabled = ?, auto_enabled = ?, credential = NULL, credential_kind = NULL, has_refresh_token = 0, user_id = NULL WHERE id = ? AND owner_id = ? AND url = ? AND adapter = ? AND mode = ? AND checkin_config IS ?')
-      .bind(body.name, resolved.url, body.mode, resolved.adapter, serializedConfig, Number(body.enabled), Number(body.mode !== 'bookmark' && body.autoEnabled), site.id, ownerId, site.url, site.adapter, site.mode, site.checkin_config ?? null);
+    statement = context.env.DB.prepare('UPDATE sites SET name = ?, url = ?, mode = ?, adapter = ?, checkin_config = ?, enabled = ?, auto_enabled = ?, credential = NULL, credential_kind = NULL, credential_expires_at = NULL, has_refresh_token = 0, user_id = NULL WHERE id = ? AND owner_id = ? AND url = ? AND adapter = ? AND mode = ? AND checkin_config IS ?')
+      .bind(body.name, resolved.url, body.mode, resolved.adapter, serializedConfig, Number(body.enabled), Number(['checkin', 'login'].includes(body.mode) && body.autoEnabled), site.id, ownerId, site.url, site.adapter, site.mode, site.checkin_config ?? null);
   } else {
     statement = context.env.DB.prepare('UPDATE sites SET name = ?, url = ?, mode = ?, adapter = ?, checkin_config = ?, enabled = ?, auto_enabled = ? WHERE id = ? AND owner_id = ? AND url = ? AND adapter = ? AND mode = ? AND checkin_config IS ?')
-      .bind(body.name, resolved.url, body.mode, resolved.adapter, serializedConfig, Number(body.enabled), Number(body.autoEnabled), site.id, ownerId, site.url, site.adapter, site.mode, site.checkin_config ?? null);
+      .bind(body.name, resolved.url, body.mode, resolved.adapter, serializedConfig, Number(body.enabled), Number(['checkin', 'login'].includes(body.mode) && body.autoEnabled), site.id, ownerId, site.url, site.adapter, site.mode, site.checkin_config ?? null);
   }
   const updated = await statement.run();
   if (!updated.meta.changes) return context.json({ error: '网站配置刚刚发生变化，请刷新后重试' }, 409);
+  if (clearCredential) await context.env.DB.prepare('DELETE FROM site_balances WHERE site_id = ? AND owner_id = ?').bind(site.id, ownerId).run();
   return context.json({ id: site.id });
 });
 
@@ -186,6 +210,7 @@ app.delete('/api/sites/:id', async (context) => {
   const lock = await context.env.DB.prepare('SELECT site_id FROM execution_locks WHERE site_id = ? AND expires_at > ? AND EXISTS (SELECT 1 FROM sites WHERE sites.id = execution_locks.site_id AND owner_id = ?)').bind(id, Date.now(), ownerId).first();
   if (lock) return context.json({ error: '网站正在执行，请完成后再移除' }, 409);
   await context.env.DB.prepare('DELETE FROM sites WHERE id = ? AND owner_id = ?').bind(id, ownerId).run();
+  await context.env.DB.prepare('DELETE FROM site_balances WHERE site_id = ? AND owner_id = ?').bind(id, ownerId).run();
   return context.json({ removed: true });
 });
 
@@ -196,7 +221,7 @@ app.put('/api/sites/:id/credentials', async (context) => {
   if (site.mode === 'bookmark') return context.json({ error: '仅记录网址的网站无需签到凭证' }, 400);
   const body = credentialSchema.parse(await context.req.json());
   const checkinConfig = readCheckinConfig(site.checkin_config);
-  const bearerRequired = site.adapter === 'sub2api' || ['sub2api', 'omniai', 'casa'].includes(checkinConfig?.protocol ?? '');
+  const bearerRequired = site.adapter === 'sub2api' || ['sub2api', 'omniai', 'casa', 'jarvis'].includes(checkinConfig?.protocol ?? '');
   if (bearerRequired && (body.kind !== 'bearer' || !body.value)) return context.json({ error: '此网站需要管理后台的 Bearer 登录令牌' }, 400);
   if (site.adapter === 'agentrouter' && body.kind !== 'password') return context.json({ error: '此网站需要使用账号和密码重新登录' }, 400);
   if (body.kind === 'password' && (!body.username || !body.password || site.adapter !== 'agentrouter')) return context.json({ error: '请完整填写 AgentRouter 的账号和密码' }, 400);
@@ -207,9 +232,10 @@ app.put('/api/sites/:id/credentials', async (context) => {
   if (body.userId && !/^\d+$/.test(body.userId)) return context.json({ error: '用户 ID 需要填写数字' }, 400);
   if (body.refreshToken && !bearerRequired) return context.json({ error: '当前签到类型不支持刷新令牌' }, 400);
   const encrypted = await encryptCredential(body, site.id, context.env.ENCRYPTION_KEY);
-  const updated = await context.env.DB.prepare('UPDATE sites SET credential = ?, credential_kind = ?, has_refresh_token = ?, user_id = ? WHERE id = ? AND owner_id = ? AND url = ? AND adapter = ? AND mode = ? AND checkin_config IS ?')
-    .bind(encrypted, body.kind, Number(Boolean(body.refreshToken)), body.userId || null, site.id, ownerId, site.url, site.adapter, site.mode, site.checkin_config ?? null).run();
+  const updated = await context.env.DB.prepare('UPDATE sites SET credential = ?, credential_kind = ?, credential_expires_at = ?, has_refresh_token = ?, user_id = ? WHERE id = ? AND owner_id = ? AND url = ? AND adapter = ? AND mode = ? AND checkin_config IS ?')
+    .bind(encrypted, body.kind, getTokenExpiry(body.value), Number(Boolean(body.refreshToken)), body.userId || null, site.id, ownerId, site.url, site.adapter, site.mode, site.checkin_config ?? null).run();
   if (!updated.meta.changes) return context.json({ error: '网站配置刚刚发生变化，请刷新后重新保存凭据' }, 409);
+  await context.env.DB.prepare('DELETE FROM site_balances WHERE site_id = ? AND owner_id = ?').bind(site.id, ownerId).run();
   return context.json({ saved: true });
 });
 
@@ -217,9 +243,10 @@ app.delete('/api/sites/:id/credentials', async (context) => {
   const ownerId = context.get('user').id;
   const site = await getSite(context.env, context.req.param('id'), ownerId);
   if (!site) return context.json({ error: '网站不存在' }, 404);
-  const updated = await context.env.DB.prepare('UPDATE sites SET credential = NULL, credential_kind = NULL, has_refresh_token = 0, user_id = NULL, auto_enabled = 0 WHERE id = ? AND owner_id = ? AND url = ? AND adapter = ? AND mode = ? AND checkin_config IS ? AND credential IS ?')
+  const updated = await context.env.DB.prepare('UPDATE sites SET credential = NULL, credential_kind = NULL, credential_expires_at = NULL, has_refresh_token = 0, user_id = NULL, auto_enabled = 0 WHERE id = ? AND owner_id = ? AND url = ? AND adapter = ? AND mode = ? AND checkin_config IS ? AND credential IS ?')
     .bind(site.id, ownerId, site.url, site.adapter, site.mode, site.checkin_config ?? null, site.credential).run();
   if (!updated.meta.changes) return context.json({ error: '网站配置或凭据刚刚发生变化，请刷新后确认是否清除' }, 409);
+  await context.env.DB.prepare('DELETE FROM site_balances WHERE site_id = ? AND owner_id = ?').bind(site.id, ownerId).run();
   return context.json({ removed: true });
 });
 
@@ -233,6 +260,18 @@ app.post('/api/checkin', async (context) => {
     if (owned.results.length !== uniqueIds.length) return context.json({ error: '网站不存在' }, 404);
   }
   return context.json(await runCheckins(context.env, 'manual', siteIds, ownerId));
+});
+
+app.post('/api/balances', async (context) => {
+  const { siteIds } = z.object({ siteIds: z.array(z.string().max(100)).min(1).max(50).optional() }).strict().parse(await context.req.json());
+  const ownerId = context.get('user').id;
+  if (siteIds) {
+    const uniqueIds = [...new Set(siteIds)];
+    const placeholders = uniqueIds.map(() => '?').join(', ');
+    const owned = await context.env.DB.prepare(`SELECT id FROM sites WHERE owner_id = ? AND id IN (${placeholders})`).bind(ownerId, ...uniqueIds).all<{ id: string }>();
+    if (owned.results.length !== uniqueIds.length) return context.json({ error: '网站不存在' }, 404);
+  }
+  return context.json(await refreshBalances(context.env, siteIds, ownerId));
 });
 
 app.put('/api/settings', async (context) => {

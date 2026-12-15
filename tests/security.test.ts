@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { decryptCredential, encryptCredential, createSession, verifySession, hashPassword, verifyPassword, createUserSession, verifyUserSession } from '../src/worker/security.ts';
 import { resolveSite, localDay, localHour } from '../src/worker/sites.ts';
 import { checkinConfigSchema, resolveCheckinPath, validatePublicSiteUrl } from '../src/shared/checkin.ts';
+import { getTokenExpiry } from '../src/shared/token.ts';
 
 const encryptionKey = Buffer.alloc(32, 7).toString('base64');
 
@@ -89,4 +90,12 @@ test('custom checkin configuration requires a valid JSON request and explicit su
     { path: '//evil.com/api' }, { successPath: '' }, { successValue: undefined }, { method: 'PUT' },
   ]) assert.equal(checkinConfigSchema.safeParse({ ...valid, ...patch }).success, false);
   assert.equal(checkinConfigSchema.safeParse({ protocol: 'newapi', path: '/api/custom' }).success, false);
+});
+
+test('credential expiry metadata reads only finite JWT expiration values', () => {
+  const token = (payload: unknown) => `header.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.signature`;
+  assert.equal(getTokenExpiry(token({ exp: 1797314400, other: 'private' })), '2026-12-15T06:00:00.000Z');
+  for (const value of ['opaque-token', token({}), token({ exp: '1797314400' }), token({ exp: -1 }), token({ exp: 1e99 })]) {
+    assert.equal(getTokenExpiry(value), null);
+  }
 });

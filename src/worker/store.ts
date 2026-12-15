@@ -1,5 +1,5 @@
-import type { Env, RunRow, SiteRow } from './types';
-import { localDay, readCheckinConfig } from './sites';
+import type { BalanceRow, Env, RunRow, SiteRow } from './types';
+import { localDay, readCheckinConfig, supportsBalance } from './sites';
 
 export async function getSite(env: Env, id: string, ownerId = 'owner'): Promise<SiteRow | null> {
   return env.DB.prepare('SELECT * FROM sites WHERE id = ? AND owner_id = ?').bind(id, ownerId).first<SiteRow>();
@@ -12,20 +12,23 @@ export async function getSettings(env: Env, ownerId = 'owner') {
 
 export async function getDashboard(env: Env, ownerId = 'owner') {
   const day = localDay();
-  const [sites, recent, latest, today] = await Promise.all([
+  const [sites, recent, latest, today, balances] = await Promise.all([
     env.DB.prepare('SELECT * FROM sites WHERE owner_id = ? ORDER BY created_at, rowid').bind(ownerId).all<SiteRow>(),
     env.DB.prepare('SELECT * FROM runs WHERE owner_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 100').bind(ownerId).all<RunRow>(),
     env.DB.prepare('SELECT * FROM runs WHERE owner_id = ? AND id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY site_id ORDER BY started_at DESC, rowid DESC) AS position FROM runs WHERE owner_id = ?) WHERE position = 1)').bind(ownerId, ownerId).all<RunRow>(),
     env.DB.prepare('SELECT site_id, MAX(finished_at) AS last_success_at FROM runs WHERE owner_id = ? AND status IN (?, ?) GROUP BY site_id').bind(ownerId, 'success', 'already').all<{ site_id: string; last_success_at: string }>(),
+    env.DB.prepare('SELECT * FROM site_balances WHERE owner_id = ?').bind(ownerId).all<BalanceRow>(),
   ]);
   const lastRuns = new Map(latest.results.map((run) => [run.site_id, run]));
   const lastSuccesses = new Map(today.results.map((row) => [row.site_id, row.last_success_at]));
+  const latestBalances = new Map(balances.results.map((row) => [row.site_id, row]));
   const locks = await env.DB.prepare('SELECT locks.site_id FROM execution_locks AS locks INNER JOIN sites ON sites.id = locks.site_id WHERE sites.owner_id = ? AND locks.expires_at > ?').bind(ownerId, Date.now()).all<{ site_id: string }>();
   const running = new Set(locks.results.map((row) => row.site_id));
   return {
     ownerId,
     sites: sites.results.map((site) => {
       const run = lastRuns.get(site.id);
+      const balance = latestBalances.get(site.id);
       const status = running.has(site.id) ? 'running' : run?.status === 'running' ? 'failed' : run?.status ?? 'idle';
       return {
         id: site.id,
@@ -40,6 +43,9 @@ export async function getDashboard(env: Env, ownerId = 'owner') {
         credentialKind: site.credential_kind,
         hasRefreshToken: Boolean(site.has_refresh_token),
         userId: site.user_id,
+        credentialExpiresAt: site.credential_expires_at ?? null,
+        balanceSupported: supportsBalance(site),
+        balance: balance ? { siteId: site.id, value: balance.value, currency: balance.currency, status: balance.status, message: balance.message, checkedAt: balance.checked_at } : null,
         status,
         lastRunAt: run?.started_at ?? null,
         lastSuccessAt: lastSuccesses.get(site.id) ?? null,

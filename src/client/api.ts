@@ -1,4 +1,4 @@
-import type { CheckinResponse, Dashboard, ManagedUser, Session, Settings, Site, SiteInput } from './types'
+import type { Balance, CheckinResponse, Dashboard, ManagedUser, Session, Settings, Site, SiteInput } from './types'
 
 export class ApiError extends Error {
   status: number
@@ -74,6 +74,10 @@ export const api = {
   }),
   clearCredentials: (id: string) => request<unknown>(`/api/sites/${encodeURIComponent(id)}/credentials`, { method: 'DELETE' }),
   checkin: (siteIds?: string[]) => request<CheckinResponse>('/api/checkin', {
+    method: 'POST',
+    body: JSON.stringify(siteIds ? { siteIds } : {}),
+  }),
+  refreshBalances: (siteIds?: string[]) => request<{ results: Balance[] }>('/api/balances', {
     method: 'POST',
     body: JSON.stringify(siteIds ? { siteIds } : {}),
   }),

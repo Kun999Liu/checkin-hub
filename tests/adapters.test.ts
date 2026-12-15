@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { executeAdapter } from '../src/worker/adapters.ts';
+import { executeAdapter, queryBalance } from '../src/worker/adapters.ts';
 import type { Credential, Requester, SiteRow } from '../src/worker/types.ts';
 import type { CheckinConfig } from '../src/shared/checkin.ts';
 
@@ -42,6 +42,115 @@ function configuredSite(config: CheckinConfig, url = 'https://example.com'): Sit
   return { ...site(), url, adapter: config.protocol === 'agentrouter' ? 'agentrouter' : 'http',
     mode: config.protocol === 'agentrouter' ? 'login' : 'checkin', checkin_config: JSON.stringify(config) };
 }
+
+test('Jarvis existing Sub2API selections use the separate perks service and confirm the claimed status', async () => {
+  const target = configuredSite({ protocol: 'sub2api' }, 'https://jarvisai.to');
+  const mock = mockRequests([
+    json({ user: { banned: false }, checkin: { done: false } }),
+    json({ amount: 340, streak: 3 }),
+    json({ user: { banned: false }, checkin: { done: true } }),
+  ]);
+  const result = await executeAdapter(target, token, mock.request);
+  assert.equal(result.status, 'success');
+  assert.match(result.message, /340/);
+  assert.deepEqual(mock.calls.map(({ url, init }) => [url, init.method]), [
+    ['https://jarvisai.to/perks/api/status', 'GET'],
+    ['https://jarvisai.to/perks/api/checkin', 'POST'],
+    ['https://jarvisai.to/perks/api/status', 'GET'],
+  ]);
+  assert.ok(mock.calls.every(({ init }) => init.body === undefined && init.redirect === 'error'));
+});
+
+test('Jarvis handles already claimed, banned, capped-zero rewards and strict post-claim confirmation', async () => {
+  const target = configuredSite({ protocol: 'jarvis' }, 'https://jarvisai.to');
+  for (const [state, status] of [
+    [{ user: { banned: false }, checkin: { done: true } }, 'already'],
+    [{ user: { banned: true }, checkin: { done: false } }, 'needs_action'],
+    [{ user: {}, checkin: {} }, 'failed'],
+  ] as const) {
+    const mock = mockRequests([json(state)]);
+    assert.equal((await executeAdapter(target, token, mock.request)).status, status);
+    assert.equal(mock.calls.length, 1);
+  }
+  for (const [finalState, status] of [
+    [{ checkin: { done: true } }, 'success'],
+    [{ checkin: { done: false } }, 'failed'],
+    [{ checkin: { done: 'true' } }, 'failed'],
+  ] as const) {
+    const mock = mockRequests([json({ checkin: { done: false } }), json({ capped: true, amount: 0 }), json(finalState)]);
+    const result = await executeAdapter(target, token, mock.request);
+    assert.equal(result.status, status);
+    if (status === 'success') assert.match(result.message, /封顶/);
+  }
+});
+
+test('Jarvis refreshes expired login once and verifies conflicts with the status endpoint', async () => {
+  const mock = mockRequests([
+    json({ error: 'expired' }, 401),
+    json(envelope({ access_token: 'rotated', refresh_token: 'rotated-refresh' })),
+    json({ checkin: { done: false } }),
+    json({ error: 'already' }, 409),
+    json({ checkin: { done: true } }),
+  ]);
+  const result = await executeAdapter(configuredSite({ protocol: 'jarvis' }, 'https://jarvisai.to'), { ...token, refreshToken: 'refresh' }, mock.request);
+  assert.equal(result.status, 'already');
+  assert.equal(result.credential?.value, 'rotated');
+  assert.equal(mock.calls.filter(({ url }) => url.endsWith('/auth/refresh')).length, 1);
+});
+
+test('missing check-in paths report a protocol mismatch rather than an unrecognized response', async () => {
+  for (const status of [404, 405]) {
+    const mock = mockRequests([new Response('404 page not found', { status, headers: { 'content-type': 'text/plain' } })]);
+    const result = await executeAdapter(site(), token, mock.request);
+    assert.equal(result.status, 'needs_action');
+    assert.match(result.message, /签到协议/);
+    assert.match(result.message, new RegExp(String(status)));
+  }
+});
+
+test('Sub2API balances read auth/me as USD, keep zero and negative balances and reject missing values', async () => {
+  for (const value of [0, 0.000012, 123.45, -0.5]) {
+    const mock = mockRequests([json(envelope({ balance: value, frozen_balance: 40 }))]);
+    const result = await queryBalance(configuredSite({ protocol: 'sub2api' }), token, mock.request);
+    assert.equal(result.status, 'success');
+    assert.equal(result.value, value);
+    assert.equal(result.currency, 'USD');
+    assert.equal(mock.calls[0].url, 'https://example.com/api/v1/auth/me');
+    assert.equal(mock.calls[0].init.method, 'GET');
+  }
+  for (const data of [{}, { balance: null }, { balance: '25' }, { frozen_balance: 100 }]) {
+    const mock = mockRequests([json(envelope(data))]);
+    const result = await queryBalance(configuredSite({ protocol: 'jarvis' }, 'https://jarvisai.to'), token, mock.request);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.value, undefined);
+  }
+});
+
+test('balance refresh rotates credentials once and keeps authentication failures explicit', async () => {
+  const mock = mockRequests([
+    json({ code: 'TOKEN_EXPIRED' }, 401),
+    json(envelope({ access_token: 'balance-rotated', refresh_token: 'balance-refresh' })),
+    json(envelope({ balance: 25 })),
+  ]);
+  const result = await queryBalance(site(), { ...token, refreshToken: 'old-refresh' }, mock.request);
+  assert.equal(result.status, 'success');
+  assert.equal(result.credential?.value, 'balance-rotated');
+  const expired = mockRequests([json({ code: 'TOKEN_EXPIRED' }, 401)]);
+  assert.equal((await queryBalance(site(), token, expired.request)).status, 'needs_auth');
+});
+
+test('New API balance preserves original quota units and requires explicit success', async () => {
+  const target = configuredSite({ protocol: 'newapi' });
+  const mock = mockRequests([json({ success: true, data: { quota: 1250000 } })]);
+  const result = await queryBalance(target, { kind: 'cookie', value: 'session=balance', userId: '42' }, mock.request);
+  assert.deepEqual(result, { status: 'success', message: '可用额度已更新', value: 1250000, currency: 'quota' });
+  const headers = new Headers(mock.calls[0].init.headers);
+  assert.equal(headers.get('Cookie'), 'session=balance');
+  assert.equal(headers.get('New-Api-User'), '42');
+  assert.equal(mock.calls[0].url, 'https://example.com/api/user/self');
+  const wrong = mockRequests([json({ success: false, data: { quota: 0 } })]);
+  assert.equal((await queryBalance(target, token, wrong.request)).status, 'failed');
+});
 
 test('newly configured public domains use their selected protocol, not a domain fallback', async () => {
   for (const [protocol, status, claim, expectedPath] of [

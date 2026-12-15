@@ -16,6 +16,7 @@ import {
   LogOut,
   Plus,
   Play,
+  RefreshCw,
   Search,
   ShieldCheck,
   Sparkles,
@@ -33,11 +34,12 @@ import {
   SiteCard,
   SiteEditorModal,
   siteProtocolLabel,
+  isCheckinSite,
 } from './components'
 import type { CheckinResult, Dashboard, Session, Site, SiteInput } from './types'
 
 type Section = 'overview' | 'history' | 'automation' | 'users'
-type SiteFilter = 'all' | 'checkin' | 'bookmark'
+type SiteFilter = 'all' | 'checkin' | 'account' | 'bookmark'
 type DialogState =
   | { type: 'site'; site: Site | null }
   | { type: 'credentials'; site: Site }
@@ -55,6 +57,7 @@ const navItems: { id: Section; label: string; icon: typeof LayoutDashboard }[] =
 const filterItems: { id: SiteFilter; label: string }[] = [
   { id: 'all', label: '全部网站' },
   { id: 'checkin', label: '签到站点' },
+  { id: 'account', label: '余额账户' },
   { id: 'bookmark', label: '书签' },
 ]
 
@@ -347,7 +350,8 @@ function App() {
     const normalizedSearch = search.trim().toLocaleLowerCase()
     return sites.filter((site) => {
       const matchesFilter = filter === 'all'
-        || (filter === 'checkin' && site.mode !== 'bookmark')
+        || (filter === 'checkin' && isCheckinSite(site))
+        || (filter === 'account' && site.mode === 'account')
         || (filter === 'bookmark' && site.mode === 'bookmark')
       const matchesSearch = !normalizedSearch
         || site.name.toLocaleLowerCase().includes(normalizedSearch)
@@ -356,13 +360,16 @@ function App() {
     })
   }, [sites, filter, search])
 
-  const completedToday = sites.filter((site) => site.todayStatus === 'success' || site.todayStatus === 'already').length
+  const completedToday = sites.filter((site) => isCheckinSite(site) && (site.todayStatus === 'success' || site.todayStatus === 'already')).length
   const needsAttention = sites.filter((site) => site.enabled && site.mode !== 'bookmark'
     && (!site.credentialConfigured || (site.adapter === 'agentrouter' && site.credentialKind !== 'password')
-      || site.todayStatus === 'failed' || site.todayStatus === 'needs_auth' || site.todayStatus === 'needs_action')).length
-  const automaticCount = sites.filter((site) => site.enabled && site.autoEnabled && site.credentialConfigured && site.mode !== 'bookmark'
+      || (site.credentialExpiresAt && Date.parse(site.credentialExpiresAt) <= Date.now() && !site.hasRefreshToken)
+      || (site.balance && site.balance.status !== 'success')
+      || (isCheckinSite(site) && ['failed', 'needs_auth', 'needs_action'].includes(site.todayStatus ?? '')))).length
+  const automaticCount = sites.filter((site) => site.enabled && site.autoEnabled && site.credentialConfigured && isCheckinSite(site)
     && (site.adapter !== 'agentrouter' || site.credentialKind === 'password')).length
-  const enabledCheckinCount = sites.filter((site) => site.enabled && site.mode !== 'bookmark').length
+  const enabledCheckinCount = sites.filter((site) => site.enabled && isCheckinSite(site)).length
+  const canRefreshBalances = sites.some((site) => site.enabled && site.balanceSupported && site.credentialConfigured)
   const runs = dashboard?.runs ?? []
   const actionBusy = busyAction !== null
 
@@ -491,6 +498,25 @@ function App() {
     }
   }
 
+  async function refreshBalances(site?: Site) {
+    if (actionBusy) return
+    const generation = workspaceGeneration.current
+    setBusyAction(site ? `balance:${site.id}` : 'balance:all')
+    setAppError('')
+    try {
+      const response = await api.refreshBalances(site ? [site.id] : undefined)
+      if (generation !== workspaceGeneration.current) return
+      const successful = response.results.filter((result) => result.status === 'success').length
+      const details = response.results.filter((result) => result.status !== 'success').map((result) => `${sites.find((item) => item.id === result.siteId)?.name ?? '站点'}：${result.message}`)
+      showNotice(response.results.length ? [`已更新 ${successful} 个站点的余额。`, ...details].join('　') : '暂无已配置凭据且支持余额查询的站点。', details.length || !response.results.length ? 'attention' : 'success')
+      await refreshDashboard(true)
+    } catch (error) {
+      if (generation === workspaceGeneration.current) handleError(error)
+    } finally {
+      if (generation === workspaceGeneration.current) setBusyAction(null)
+    }
+  }
+
   async function saveSite(input: SiteInput) {
     if (actionBusy) return
     const generation = workspaceGeneration.current
@@ -528,6 +554,21 @@ function App() {
       if (generation !== workspaceGeneration.current) return
       setDialog(null)
       showNotice(`${site.name}的凭据已保存。`)
+      if (site.balanceSupported) {
+        try {
+          const response = await api.refreshBalances([site.id])
+          if (generation !== workspaceGeneration.current) return
+          const result = response.results[0]
+          if (result && result.status !== 'success') showNotice(`${site.name}的凭据已保存。余额查询提示：${result.message}`, 'attention')
+        } catch (error) {
+          if (generation !== workspaceGeneration.current) return
+          if (isUnauthorized(error)) {
+            handleError(error)
+            return
+          }
+          showNotice(`${site.name}的凭据已保存，余额暂未更新，可稍后点击刷新。`, 'attention')
+        }
+      }
       await refreshDashboard(true)
     } catch (error) {
       if (generation !== workspaceGeneration.current) return
@@ -680,7 +721,9 @@ function App() {
                   site={site}
                   busy={actionBusy}
                   running={site.enabled && (busyAction === 'checkin:all' || busyAction === `checkin:${site.id}`)}
+                  refreshingBalance={site.enabled && (busyAction === 'balance:all' || busyAction === `balance:${site.id}`)}
                   onCheckin={(selected) => void runCheckin(selected)}
+                  onRefreshBalance={(selected) => void refreshBalances(selected)}
                   onEdit={(selected) => setDialog({ type: 'site', site: selected })}
                   onCredentials={(selected) => setDialog({ type: 'credentials', site: selected })}
                   onDelete={(selected) => setDialog({ type: 'delete', site: selected })}
@@ -729,7 +772,7 @@ function App() {
 
   function renderAutomation() {
     const settings = dashboard!.settings
-    const automatableSites = sites.filter((site) => site.mode !== 'bookmark')
+    const automatableSites = sites.filter(isCheckinSite)
     return (
       <div className="automation-page">
         <section className="automation-hero">
@@ -898,7 +941,12 @@ function App() {
             <p>{subtitle}</p>
           </div>
           {section === 'overview' && (
-            <button type="button" className="button button-primary header-add" onClick={() => setDialog({ type: 'site', site: null })}><Plus size={16} /> 添加网站</button>
+            <div className="overview-header-actions">
+              <button type="button" className="button button-outline header-balance" onClick={() => void refreshBalances()} disabled={actionBusy || !canRefreshBalances}>
+                <RefreshCw size={15} className={busyAction?.startsWith('balance:') ? 'spin' : undefined} />刷新余额
+              </button>
+              <button type="button" className="button button-primary header-add" onClick={() => setDialog({ type: 'site', site: null })} disabled={actionBusy}><Plus size={16} /> 添加网站</button>
+            </div>
           )}
         </header>
 

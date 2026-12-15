@@ -146,7 +146,7 @@ test('site administration, credentials, check-ins, history and schedule settings
   }
   assert.equal((await request('/api/checkin', 'POST', { siteIds: [aliceSiteId, bobSiteId] }, aliceCookie)).status, 404);
   const aliceRuns: any = await (await request('/api/checkin', 'POST', {}, aliceCookie)).json();
-  assert.equal(aliceRuns.results.length, 5);
+  assert.equal(aliceRuns.results.length, 6);
   assert.ok(aliceRuns.results.some((run: any) => run.siteId === aliceSiteId));
   assert.ok(aliceRuns.results.every((run: any) => run.status === 'needs_auth'));
   assert.equal((await request('/api/settings', 'PUT', { autoEnabled: true, dailyHour: 18 }, aliceCookie)).status, 200);
@@ -158,7 +158,7 @@ test('site administration, credentials, check-ins, history and schedule settings
   assert.ok(aliceDashboard.sites.some((site: any) => site.id === aliceSiteId));
   assert.ok(!aliceDashboard.sites.some((site: any) => site.id === bobSiteId));
   assert.deepEqual(new Set(aliceRuns.results.map((run: any) => run.siteId)), new Set(aliceDashboard.sites.filter((site: any) => site.mode !== 'bookmark').map((site: any) => site.id)));
-  assert.equal(aliceDashboard.runs.length, 5);
+  assert.equal(aliceDashboard.runs.length, 6);
   assert.ok(aliceDashboard.runs.every((run: any) => aliceDashboard.sites.some((site: any) => site.id === run.siteId)));
   assert.equal(aliceDashboard.settings.dailyHour, 18);
   assert.equal(aliceDashboard.settings.autoEnabled, true);

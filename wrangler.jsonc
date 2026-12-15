@@ -4,6 +4,7 @@
   "main": "src/worker/index.ts",
   "account_id": "11c3f3cfac5c7abf855b6ef2394a833c",
   "compatibility_date": "2026-06-01",
+  "compatibility_flags": ["fetch_redirect_error"],
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",

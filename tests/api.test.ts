@@ -15,11 +15,13 @@ const password = 'integration-admin-password';
 const origin = 'http://localhost';
 
 before(async () => {
+  const config = JSON.parse(await readFile('wrangler.jsonc', 'utf8'));
   const bundle = await build({ entryPoints: ['src/worker/index.ts'], bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022' });
   runtime = new Miniflare(convertV4MiniflareOptions({
     modules: true,
     script: bundle.outputFiles[0].text,
-    compatibilityDate: '2026-06-01',
+    compatibilityDate: config.compatibility_date,
+    compatibilityFlags: config.compatibility_flags ?? [],
     d1Databases: ['DB', 'LEGACY_DB'],
     bindings: { ADMIN_PASSWORD: password, SESSION_SECRET: 's'.repeat(40), ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64') },
   }));

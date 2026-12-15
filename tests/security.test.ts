@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decryptCredential, encryptCredential, createSession, verifySession } from '../src/worker/security.ts';
+import { decryptCredential, encryptCredential, createSession, verifySession, hashPassword, verifyPassword, createUserSession, verifyUserSession } from '../src/worker/security.ts';
 import { resolveSite, localDay, localHour } from '../src/worker/sites.ts';
 import { checkinConfigSchema, resolveCheckinPath, validatePublicSiteUrl } from '../src/shared/checkin.ts';
 
@@ -23,6 +23,30 @@ test('signed sessions reject forgery and expired sessions', async () => {
   assert.equal(await verifySession(session + 'x', secret, 1001), false);
   assert.equal(await verifySession(session, 'b'.repeat(40), 1001), false);
   assert.equal(await verifySession(session, secret, 1000 + 7 * 86400 + 1), false);
+});
+
+test('user passwords use salted PBKDF2 and reject incorrect or malformed hashes', async () => {
+  const password = 'test-private-password';
+  const hash = await hashPassword(password);
+  assert.match(hash, /^pbkdf2-sha256\$100000\$/);
+  assert.ok(!hash.includes(password));
+  assert.notEqual(hash, await hashPassword(password));
+  assert.equal(await verifyPassword(password, hash), true);
+  assert.equal(await verifyPassword('incorrect-password', hash), false);
+  for (const malformed of ['', 'plain-password', hash + '$extra', hash.replace('100000', '1')]) {
+    assert.equal(await verifyPassword(password, malformed), false);
+  }
+});
+
+test('identity sessions sign the account and revocation version and reject legacy cookies', async () => {
+  const secret = 's'.repeat(40);
+  const token = await createUserSession(secret, { id: 'member-id', session_version: 3 }, 1000);
+  assert.deepEqual(await verifyUserSession(token, secret, 1001), { userId: 'member-id', sessionVersion: 3 });
+  assert.equal(await verifyUserSession(token + 'x', secret, 1001), null);
+  assert.equal(await verifyUserSession(token, 'other-secret', 1001), null);
+  assert.equal(await verifyUserSession(token, secret, 1000 + 7 * 86400 + 1), null);
+  assert.equal(await verifyUserSession(await createSession(secret, 1000), secret, 1001), null);
+  assert.equal(await verifySession(token, secret, 1001), false);
 });
 
 test('adapters only send credentials to exact registered HTTPS origins', () => {

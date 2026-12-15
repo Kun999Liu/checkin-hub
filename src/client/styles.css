@@ -470,6 +470,29 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .setup-notice strong { font-size: 12px; }
 .setup-notice p { font-size: 11px; }
 .login-submit { font-size: 13px; }
+.login-account-help { margin: 0; color: #86999c; font-size: 11px; line-height: 1.6; }
+.account-identity { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0; border: 0; color: inherit; background: transparent; text-align: left; cursor: pointer; }
+.account-identity .user-avatar { flex: 0 0 auto; }
+.account-identity .user-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-account-button { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 150px; margin-left: auto; padding: 5px 7px; border: 1px solid #e0e9e4; border-radius: 7px; color: #47746e; background: #f4f9f6; font-size: 11px; cursor: pointer; }
+.mobile-account-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-topbar .mobile-logout { flex: 0 0 auto; margin-left: 0; }
+.user-management { display: grid; gap: 16px; }
+.user-management-toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.user-management-toolbar > p { max-width: 520px; margin: 0; color: #789096; font-size: 12px; line-height: 1.7; }
+.user-management-actions { display: flex; flex: 0 0 auto; gap: 8px; }
+.managed-user-list { overflow: hidden; border: 1px solid #e2ebe6; border-radius: 12px; background: white; box-shadow: var(--shadow-card); }
+.managed-user { display: flex; align-items: center; gap: 14px; min-width: 0; padding: 19px; border-bottom: 1px solid #edf1ee; }
+.managed-user:last-child { border-bottom: 0; }
+.managed-user-avatar { display: grid; width: 39px; height: 39px; flex: 0 0 auto; place-items: center; border: 1px solid #dbeae4; border-radius: 11px; color: #397e73; background: #f0f8f3; font-size: 16px; }
+.managed-user-copy { display: grid; gap: 4px; min-width: 0; }
+.managed-user-copy strong { overflow: hidden; color: #23474e; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.managed-user-copy span { color: #758e91; font-size: 11px; }
+.managed-user-copy small { color: #96a6a7; font-size: 10px; }
+.managed-user-actions { display: flex; flex: 0 0 auto; gap: 7px; margin-left: auto; }
+.account-confirm-copy { margin: 0; color: #748b90; font-size: 12px; line-height: 1.7; }
+.account-status { margin: 0; padding: 11px 13px; border: 1px solid #d9ebe1; border-radius: 8px; color: #387c66; background: #f0f9f3; font-size: 12px; line-height: 1.6; }
+.account-loading { display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 140px; color: #6c898a; font-size: 12px; }
 
 @media (max-width: 1240px) {
   .site-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -500,6 +523,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .mobile-nav { position: fixed; inset: auto 0 0; z-index: 25; display: grid; grid-template-columns: repeat(3, 1fr); min-height: 62px; padding: 6px 10px max(6px, env(safe-area-inset-bottom)); border-top: 1px solid #e1e9e5; background: rgba(255,255,255,.96); backdrop-filter: blur(15px); }
   .mobile-nav button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; border-radius: 8px; color: #849597; background: transparent; font-size: 11px; cursor: pointer; }
   .mobile-nav button.mobile-nav-active { color: #087e76; background: #f1f8f5; font-weight: 650; }
+  .mobile-nav-admin { grid-template-columns: repeat(4, 1fr); }
+  .user-management-toolbar { flex-direction: column; gap: 12px; }
+  .user-management-actions { width: 100%; justify-content: flex-end; }
+  .managed-user { flex-wrap: wrap; gap: 9px; padding: 14px; }
+  .managed-user-avatar { width: 34px; height: 34px; }
+  .managed-user-copy { flex: 1; }
+  .managed-user-actions { justify-content: flex-end; width: 100%; padding-top: 4px; }
   .metrics-grid { gap: 9px; margin-bottom: 11px; }
   .metric-card { min-height: 95px; gap: 9px; padding: 12px 10px; border-radius: 10px; }
   .metric-icon { width: 31px; height: 31px; border-radius: 9px; }

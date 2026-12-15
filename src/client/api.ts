@@ -1,14 +1,18 @@
-import type { CheckinResponse, Dashboard, Session, Settings, Site, SiteInput } from './types'
+import type { CheckinResponse, Dashboard, ManagedUser, Session, Settings, Site, SiteInput } from './types'
 
 export class ApiError extends Error {
   status: number
+  code?: string
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.code = code
   }
 }
+
+let activeUserId: string | null = null
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const hasBody = init.body !== undefined
@@ -17,6 +21,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     credentials: 'include',
     headers: {
       ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+      ...(activeUserId && path !== '/api/session' ? { 'X-Checkin-User': activeUserId } : {}),
       ...init.headers,
     },
   })
@@ -35,19 +40,24 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const message = typeof value === 'object' && value !== null && 'error' in value && typeof value.error === 'string'
       ? value.error
       : `请求失败（${response.status}）`
-    throw new ApiError(message, response.status)
+    const code = typeof value === 'object' && value !== null && 'code' in value && typeof value.code === 'string' ? value.code : undefined
+    throw new ApiError(message, response.status, code)
   }
 
   return value as T
 }
 
 export const api = {
+  setActiveUser: (id: string | null) => { activeUserId = id },
   getSession: () => request<Session>('/api/session'),
-  login: (password: string) => request<Session>('/api/session', {
+  login: (username: string, password: string) => request<Session>('/api/session', {
     method: 'POST',
-    body: JSON.stringify({ password }),
+    body: JSON.stringify({ username, password }),
   }),
-  logout: () => request<unknown>('/api/session', { method: 'DELETE' }),
+  logout: (expectedUserId?: string | null) => request<unknown>('/api/session', {
+    method: 'DELETE',
+    ...(expectedUserId ? { headers: { 'X-Checkin-User': expectedUserId } } : {}),
+  }),
   getDashboard: () => request<Dashboard>('/api/dashboard'),
   createSite: (input: SiteInput) => request<{ id: string }>('/api/sites', {
     method: 'POST',
@@ -70,5 +80,18 @@ export const api = {
   updateSettings: (input: Pick<Settings, 'autoEnabled' | 'dailyHour'>) => request<Settings>('/api/settings', {
     method: 'PUT',
     body: JSON.stringify(input),
+  }),
+  getUsers: () => request<{ users: ManagedUser[] }>('/api/users'),
+  createUser: (input: { username: string; password: string }) => request<{ id: string }>('/api/users', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  }),
+  updateUser: (id: string, input: { disabled?: boolean; password?: string }) => request<{ id: string }>(`/api/users/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  }),
+  changePassword: (currentPassword: string, newPassword: string) => request<Session>('/api/account/password', {
+    method: 'PUT',
+    body: JSON.stringify({ currentPassword, newPassword }),
   }),
 }

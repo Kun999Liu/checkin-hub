@@ -53,15 +53,15 @@ test('unauthenticated access is rejected and mutations require same origin', asy
   assert.match(sessionHeader, /HttpOnly/);
   assert.match(sessionHeader, /SameSite=Strict/);
   cookie = sessionHeader.split(';')[0];
-  assert.deepEqual(await (await request('/api/session')).json(), { configured: true, authenticated: true });
+  assert.deepEqual(await (await request('/api/session')).json(), { configured: true, authenticated: true, user: { id: 'owner', username: 'admin', role: 'admin' } });
 });
 
-test('initial dashboard contains six sites and no credential material', async () => {
+test('initial dashboard contains nine default sites and no credential material', async () => {
   const response = await request('/api/dashboard');
   assert.equal(response.status, 200);
   const dashboard: any = await response.json();
-  assert.equal(dashboard.sites.length, 6);
-  assert.equal(dashboard.sites.filter((site: any) => site.mode === 'bookmark').length, 2);
+  assert.equal(dashboard.sites.length, 9);
+  assert.equal(dashboard.sites.filter((site: any) => site.mode === 'bookmark').length, 5);
   assert.equal(dashboard.settings.autoEnabled, false);
   assert.equal(dashboard.settings.timeZone, 'Asia/Shanghai');
   assert.ok(dashboard.sites.every((site: any) => site.status === 'idle' && !site.credentialConfigured && !('credential' in site)));
@@ -213,7 +213,7 @@ test('scheduled runs respect Shanghai hour, opt-in, failed manual attempts and d
     .bind(id, '定时测试', 'https://xingchiapi.com', 'checkin', 'sub2api', credential, 1, new Date().toISOString()).run();
   await database.prepare('INSERT INTO runs(id,site_id,site_name,trigger,status,message,started_at,day) VALUES (?,?,?,?,?,?,?,?)')
     .bind('failed-manual', id, '定时测试', 'manual', 'failed', '之前手动失败', new Date().toISOString(), day).run();
-  await database.prepare('UPDATE settings SET auto_enabled = 1, daily_hour = 9 WHERE id = 1').run();
+  await database.prepare("UPDATE user_settings SET auto_enabled = 1, daily_hour = 9 WHERE owner_id = 'owner'").run();
   const upstream = mock.method(globalThis, 'fetch', async (_input: unknown, init?: RequestInit) => {
     return Response.json({ code: 0, data: init?.method === 'POST' ? { status: { claimed_today: true }, amount: 1 } : { enabled: true, claimed_today: false } });
   });

@@ -1,6 +1,6 @@
 import { decryptCredential, encryptCredential } from './security';
 import { executeAdapter } from './adapters';
-import { getSettings, getSite } from './store';
+import { getSite } from './store';
 import { localDay, localHour } from './sites';
 import type { CheckinResult, Credential, Env, SiteRow } from './types';
 
@@ -12,6 +12,12 @@ export async function runSite(
   trigger: Trigger,
   execute: (site: SiteRow, credential: Credential) => Promise<CheckinResult> = (target, credential) => executeAdapter(target, credential),
 ): Promise<{ siteId: string; status: string; message: string }> {
+  const ownerId = site.owner_id ?? 'owner';
+  const [account, initialSite] = await Promise.all([
+    env.DB.prepare('SELECT disabled FROM users WHERE id = ?').bind(ownerId).first<{ disabled: number }>(),
+    getSite(env, site.id, ownerId),
+  ]);
+  if (!account || account.disabled || !initialSite) return { siteId: site.id, status: 'failed', message: '账号已停用或网站不存在' };
   const token = crypto.randomUUID();
   const now = Date.now();
   const lock = await env.DB.prepare(
@@ -22,15 +28,15 @@ export async function runSite(
   const runId = crypto.randomUUID();
   let started = false;
   try {
-    const fresh = await getSite(env, site.id);
+    const fresh = await getSite(env, site.id, ownerId);
     if (!fresh || !fresh.enabled || fresh.mode === 'bookmark') return { siteId: site.id, status: 'failed', message: '此网站已停用或仅记录网址' };
     const day = localDay();
-    const done = await env.DB.prepare('SELECT id FROM runs WHERE site_id = ? AND day = ? AND status IN (?, ?) LIMIT 1')
-      .bind(site.id, day, 'success', 'already').first();
+    const done = await env.DB.prepare('SELECT id FROM runs WHERE owner_id = ? AND site_id = ? AND day = ? AND status IN (?, ?) LIMIT 1')
+      .bind(ownerId, site.id, day, 'success', 'already').first();
     if (done) return { siteId: site.id, status: 'already', message: '今天已完成，已跳过重复请求' };
 
-    await env.DB.prepare('INSERT INTO runs(id, site_id, site_name, trigger, status, message, started_at, day) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(runId, site.id, fresh.name, trigger, 'running', '正在执行签到', new Date().toISOString(), day).run();
+    await env.DB.prepare('INSERT INTO runs(id, owner_id, site_id, site_name, trigger, status, message, started_at, day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(runId, ownerId, site.id, fresh.name, trigger, 'running', '正在执行签到', new Date().toISOString(), day).run();
     started = true;
     let result: CheckinResult;
     if (!fresh.credential) {
@@ -41,20 +47,20 @@ export async function runSite(
         result = await execute(fresh, credential);
         if (result.credential && JSON.stringify(result.credential) !== JSON.stringify(credential)) {
           const ciphertext = await encryptCredential(result.credential, site.id, env.ENCRYPTION_KEY);
-          await env.DB.prepare('UPDATE sites SET credential = ?, credential_kind = ?, has_refresh_token = ?, user_id = ? WHERE id = ? AND credential = ? AND url = ? AND adapter = ? AND checkin_config IS ?')
-            .bind(ciphertext, result.credential.kind, Number(Boolean(result.credential.refreshToken)), result.credential.userId ?? null, site.id, fresh.credential, fresh.url, fresh.adapter, fresh.checkin_config ?? null).run();
+          await env.DB.prepare('UPDATE sites SET credential = ?, credential_kind = ?, has_refresh_token = ?, user_id = ? WHERE id = ? AND owner_id = ? AND credential = ? AND url = ? AND adapter = ? AND checkin_config IS ?')
+            .bind(ciphertext, result.credential.kind, Number(Boolean(result.credential.refreshToken)), result.credential.userId ?? null, site.id, ownerId, fresh.credential, fresh.url, fresh.adapter, fresh.checkin_config ?? null).run();
         }
       } catch {
         result = { status: 'failed', message: '执行失败，请检查网络和凭证配置后重试' };
       }
     }
-    await env.DB.prepare('UPDATE runs SET status = ?, message = ?, finished_at = ? WHERE id = ?')
-      .bind(result.status, result.message, new Date().toISOString(), runId).run();
+    await env.DB.prepare('UPDATE runs SET status = ?, message = ?, finished_at = ? WHERE id = ? AND owner_id = ?')
+      .bind(result.status, result.message, new Date().toISOString(), runId, ownerId).run();
     return { siteId: site.id, status: result.status, message: result.message };
   } catch (error) {
     if (started) {
-      await env.DB.prepare('UPDATE runs SET status = ?, message = ?, finished_at = ? WHERE id = ?')
-        .bind('failed', '执行中断，请重试', new Date().toISOString(), runId).run().catch(() => undefined);
+      await env.DB.prepare('UPDATE runs SET status = ?, message = ?, finished_at = ? WHERE id = ? AND owner_id = ?')
+        .bind('failed', '执行中断，请重试', new Date().toISOString(), runId, ownerId).run().catch(() => undefined);
     }
     throw error;
   } finally {
@@ -62,8 +68,8 @@ export async function runSite(
   }
 }
 
-export async function runCheckins(env: Env, trigger: Trigger, ids?: string[]) {
-  const sites = await env.DB.prepare("SELECT * FROM sites WHERE enabled = 1 AND mode != 'bookmark' ORDER BY created_at, rowid").all<SiteRow>();
+export async function runCheckins(env: Env, trigger: Trigger, ids?: string[], ownerId = 'owner') {
+  const sites = await env.DB.prepare("SELECT * FROM sites WHERE owner_id = ? AND enabled = 1 AND mode != 'bookmark' ORDER BY created_at, rowid").bind(ownerId).all<SiteRow>();
   const selected = sites.results.filter((site) => (!ids || ids.includes(site.id)) && (trigger !== 'scheduled' || Boolean(site.auto_enabled)));
   const results: { siteId: string; status: string; message: string }[] = [];
   for (let index = 0; index < selected.length; index += 3) {
@@ -80,12 +86,15 @@ export async function runCheckins(env: Env, trigger: Trigger, ids?: string[]) {
 }
 
 export async function runScheduled(env: Env, scheduledTime: number) {
-  const settings = await getSettings(env);
-  if (!settings.autoEnabled || localHour(new Date(scheduledTime)) < settings.dailyHour) return;
-  const day = localDay(new Date(scheduledTime));
-  const sites = await env.DB.prepare("SELECT * FROM sites WHERE enabled = 1 AND auto_enabled = 1 AND mode != 'bookmark' AND credential IS NOT NULL").all<SiteRow>();
+  const scheduledDate = new Date(scheduledTime);
+  const hour = localHour(scheduledDate);
+  const day = localDay(scheduledDate);
+  const sites = await env.DB.prepare(
+    "SELECT sites.* FROM sites INNER JOIN users ON users.id = sites.owner_id INNER JOIN user_settings ON user_settings.owner_id = sites.owner_id WHERE users.disabled = 0 AND user_settings.auto_enabled = 1 AND user_settings.daily_hour <= ? AND sites.enabled = 1 AND sites.auto_enabled = 1 AND sites.mode != 'bookmark' AND sites.credential IS NOT NULL ORDER BY sites.created_at, sites.rowid",
+  ).bind(hour).all<SiteRow>();
   for (const site of sites.results) {
-    const attempted = await env.DB.prepare("SELECT id FROM runs WHERE site_id = ? AND day = ? AND (trigger = 'scheduled' OR status IN ('success', 'already')) LIMIT 1").bind(site.id, day).first();
+    const attempted = await env.DB.prepare("SELECT id FROM runs WHERE owner_id = ? AND site_id = ? AND day = ? AND (trigger = 'scheduled' OR status IN ('success', 'already')) LIMIT 1")
+      .bind(site.owner_id ?? 'owner', site.id, day).first();
     if (!attempted) await runSite(env, site, 'scheduled');
   }
   await env.DB.prepare('DELETE FROM auth_attempts WHERE expires_at < ?').bind(Date.now()).run();

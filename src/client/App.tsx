@@ -19,9 +19,11 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Users,
   X,
 } from 'lucide-react'
 import { ApiError, api } from './api'
+import { AccountModal, UserManagement } from './accounts'
 import {
   ConfirmModal,
   CredentialsModal,
@@ -34,18 +36,20 @@ import {
 } from './components'
 import type { CheckinResult, Dashboard, Session, Site, SiteInput } from './types'
 
-type Section = 'overview' | 'history' | 'automation'
+type Section = 'overview' | 'history' | 'automation' | 'users'
 type SiteFilter = 'all' | 'checkin' | 'bookmark'
 type DialogState =
   | { type: 'site'; site: Site | null }
   | { type: 'credentials'; site: Site }
   | { type: 'delete'; site: Site }
+  | { type: 'account' }
   | null
 
 const navItems: { id: Section; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: '网站总览', icon: LayoutDashboard },
   { id: 'history', label: '签到记录', icon: ListChecks },
   { id: 'automation', label: '自动任务', icon: CalendarClock },
+  { id: 'users', label: '用户管理', icon: Users },
 ]
 
 const filterItems: { id: SiteFilter; label: string }[] = [
@@ -59,7 +63,7 @@ function errorMessage(error: unknown) {
 }
 
 function isUnauthorized(error: unknown) {
-  return error instanceof ApiError && error.status === 401
+  return error instanceof ApiError && (error.status === 401 || error.code === 'ACCOUNT_CHANGED')
 }
 
 function LoginPage({
@@ -72,21 +76,23 @@ function LoginPage({
   session: Session | null
   sessionError: string
   busy: boolean
-  onLogin: (password: string) => Promise<void>
+  onLogin: (username: string, password: string) => Promise<void>
   onRetry: () => void
 }) {
+  const [username, setUsername] = useState('admin')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!password) {
-      setError('请输入访问密码。')
+    if (!username.trim() || !password) {
+      setError('请输入用户名和密码。')
       return
     }
     setError('')
     try {
-      await onLogin(password)
+      await onLogin(username.trim(), password)
+      setPassword('')
     } catch (loginError) {
       setError(errorMessage(loginError))
     }
@@ -119,12 +125,12 @@ function LoginPage({
           <div className="setup-notice">
             <KeyRound size={17} />
             <div>
-              <strong>需要先配置访问密码</strong>
+              <strong>需要先配置管理员账户</strong>
               <p>请先在 Cloudflare 完成签到台配置。</p>
               <ol>
                 <li>在 Worker 的机密设置中添加访问密码和加密密钥。</li>
                 <li>按项目说明完成数据库迁移并重新部署。</li>
-                <li>刷新本页，使用访问密码登录。</li>
+                <li>刷新本页，使用管理员用户名和密码登录。</li>
               </ol>
               <details>
                 <summary>配置项名称</summary>
@@ -134,16 +140,21 @@ function LoginPage({
           </div>
         ) : (
           <form className="login-form" onSubmit={submit}>
-            <label htmlFor="access-password">访问密码</label>
+            <label htmlFor="login-username">用户名</label>
+            <input id="login-username" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} minLength={3} maxLength={32} placeholder="输入用户名" autoFocus required disabled={busy} />
+            <label htmlFor="access-password">密码</label>
             <input
               id="access-password"
               type="password"
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               autoComplete="current-password"
-              placeholder="输入你的访问密码"
-              autoFocus
+              placeholder="输入登录密码"
+              maxLength={1000}
+              required
+              disabled={busy}
             />
+            <p className="login-account-help">管理员用户名为 admin。其他账户请联系管理员创建。</p>
             {error && <p className="form-error" role="alert">{error}</p>}
             <button className="button button-primary login-submit" type="submit" disabled={busy}>
               {busy ? <LoaderCircle size={16} className="spin" /> : <span>进入签到台</span>}
@@ -151,7 +162,7 @@ function LoginPage({
             </button>
           </form>
         )}
-        <div className="login-footnote"><ShieldCheck size={14} /> 仅限个人使用 · 登录状态由安全 Cookie 保持</div>
+        <div className="login-footnote"><ShieldCheck size={14} /> 每位用户拥有独立的网站与签到记录</div>
       </div>
       <div className="login-background-orb login-orb-a" />
       <div className="login-background-orb login-orb-b" />
@@ -211,54 +222,101 @@ function App() {
   const [hourDraft, setHourDraft] = useState(9)
   const pollingRef = useRef(false)
   const checkinRef = useRef(false)
+  const workspaceGeneration = useRef(0)
+  const activeUserId = useRef<string | null>(null)
+
+  const resetWorkspace = useCallback(() => {
+    workspaceGeneration.current += 1
+    activeUserId.current = null
+    api.setActiveUser(null)
+    setDashboard(null)
+    setDialog(null)
+    setSection('overview')
+    setFilter('all')
+    setSearch('')
+    setNotice('')
+    setNoticeTone('success')
+    setAppError('')
+    setSessionError('')
+    setHourDraft(9)
+    setBusyAction(null)
+    pollingRef.current = false
+    checkinRef.current = false
+  }, [])
+
+  const expireSession = useCallback(() => {
+    resetWorkspace()
+    setSession((current) => ({ authenticated: false, configured: current?.configured ?? true, user: null }))
+    setSessionError('登录已失效，请重新登录。')
+    setDashboardBusy(false)
+    setSessionBusy(false)
+  }, [resetWorkspace])
 
   const refreshDashboard = useCallback(async (quiet = false) => {
+    if (!activeUserId.current) return false
     if (pollingRef.current && quiet) return false
+    const generation = workspaceGeneration.current
     pollingRef.current = true
     try {
       const next = await api.getDashboard()
+      if (generation !== workspaceGeneration.current) return false
+      if (next.ownerId !== activeUserId.current) {
+        expireSession()
+        return false
+      }
       setDashboard(next)
       if (!quiet) setAppError('')
       return next
     } catch (error) {
+      if (generation !== workspaceGeneration.current) return false
       if (isUnauthorized(error)) {
-        setSession((current) => ({ authenticated: false, configured: current?.configured ?? true }))
-        setDashboard(null)
+        expireSession()
       } else if (!quiet) {
         setAppError(errorMessage(error))
       }
       return false
     } finally {
-      pollingRef.current = false
+      if (generation === workspaceGeneration.current) pollingRef.current = false
     }
-  }, [])
+  }, [expireSession])
 
   const loadSession = useCallback(async () => {
+    resetWorkspace()
+    const generation = workspaceGeneration.current
     setSessionBusy(true)
-    setSessionError('')
     try {
       const currentSession = await api.getSession()
+      if (generation !== workspaceGeneration.current) return
       setSession(currentSession)
-      if (currentSession.authenticated) {
+      if (currentSession.authenticated && currentSession.user) {
+        activeUserId.current = currentSession.user.id
+        api.setActiveUser(currentSession.user.id)
         setDashboardBusy(true)
         const next = await api.getDashboard()
+        if (generation !== workspaceGeneration.current) return
+        if (next.ownerId !== currentSession.user.id) {
+          expireSession()
+          return
+        }
         setDashboard(next)
         setHourDraft(next.settings.dailyHour)
       } else {
         setDashboard(null)
       }
     } catch (error) {
+      if (generation !== workspaceGeneration.current) return
       if (isUnauthorized(error)) {
-        setSession((current) => ({ authenticated: false, configured: current?.configured ?? true }))
-        setDashboard(null)
+        expireSession()
       } else {
         setSessionError(errorMessage(error))
       }
     } finally {
-      setDashboardBusy(false)
-      setSessionBusy(false)
+      if (generation === workspaceGeneration.current) {
+        setDashboardBusy(false)
+        setSessionBusy(false)
+      }
     }
-  }, [])
+  }, [expireSession, resetWorkspace])
 
   useEffect(() => {
     void loadSession()
@@ -308,62 +366,113 @@ function App() {
   const runs = dashboard?.runs ?? []
   const actionBusy = busyAction !== null
 
-  function handleError(error: unknown) {
+  const handleError = useCallback((error: unknown) => {
     if (isUnauthorized(error)) {
-      setSession((current) => ({ authenticated: false, configured: current?.configured ?? true }))
-      setDashboard(null)
-      setDialog(null)
-      setAppError('登录已过期，请重新登录。')
+      expireSession()
     } else {
       setAppError(errorMessage(error))
     }
-  }
+  }, [expireSession])
+
+  const handleUserSessionError = useCallback((error: unknown) => {
+    if (error instanceof ApiError && error.status === 403) {
+      void loadSession()
+    } else {
+      handleError(error)
+    }
+  }, [handleError, loadSession])
 
   function showNotice(message: string, tone: 'success' | 'attention' = 'success') {
     setNoticeTone(tone)
     setNotice(message)
   }
 
-  async function login(password: string) {
+  async function login(username: string, password: string) {
+    resetWorkspace()
+    const generation = workspaceGeneration.current
     setBusyAction('login')
-    setAppError('')
     try {
-      const nextSession = await api.login(password)
-      setSession(nextSession)
+      const nextSession = await api.login(username, password)
+      if (generation !== workspaceGeneration.current) return
+      activeUserId.current = nextSession.user?.id ?? null
+      api.setActiveUser(activeUserId.current)
+      setDashboardBusy(true)
+      setSession({ ...nextSession, configured: true })
       const nextDashboard = await api.getDashboard()
+      if (generation !== workspaceGeneration.current) return
+      if (nextDashboard.ownerId !== nextSession.user?.id) {
+        expireSession()
+        return
+      }
       setDashboard(nextDashboard)
       setHourDraft(nextDashboard.settings.dailyHour)
       showNotice('已安全登录。')
     } catch (error) {
-      handleError(error)
+      if (generation !== workspaceGeneration.current) return
+      activeUserId.current = null
+      api.setActiveUser(null)
+      setSession((current) => ({ authenticated: false, configured: current?.configured ?? true, user: null }))
+      setSessionError(errorMessage(error))
       throw error
     } finally {
-      setBusyAction(null)
+      if (generation === workspaceGeneration.current) {
+        setBusyAction(null)
+        setDashboardBusy(false)
+      }
     }
   }
 
   async function logout() {
     if (actionBusy) return
+    const expectedUserId = activeUserId.current
+    resetWorkspace()
+    const generation = workspaceGeneration.current
+    setSessionBusy(true)
     setBusyAction('logout')
     try {
-      await api.logout()
-      setSession((current) => ({ authenticated: false, configured: current?.configured ?? true }))
-      setDashboard(null)
-      showNotice('已退出登录。')
+      await api.logout(expectedUserId)
     } catch (error) {
-      handleError(error)
+      if (generation === workspaceGeneration.current) setSessionError(errorMessage(error))
     } finally {
+      if (generation === workspaceGeneration.current) {
+        setSession((current) => ({ authenticated: false, configured: current?.configured ?? true, user: null }))
+        setBusyAction(null)
+        setSessionBusy(false)
+      }
+    }
+  }
+
+  async function changePassword(currentPassword: string, newPassword: string) {
+    if (actionBusy) return
+    const generation = workspaceGeneration.current
+    setBusyAction('account-password')
+    try {
+      const nextSession = await api.changePassword(currentPassword, newPassword)
+      if (generation !== workspaceGeneration.current) return
+      workspaceGeneration.current += 1
+      pollingRef.current = false
       setBusyAction(null)
+      setSession(nextSession)
+      setDialog(null)
+      showNotice('密码已修改。')
+    } catch (error) {
+      if (generation !== workspaceGeneration.current) return
+      handleError(error)
+      throw error
+    } finally {
+      if (generation === workspaceGeneration.current) setBusyAction(null)
     }
   }
 
   async function runCheckin(site?: Site) {
     if (actionBusy || checkinRef.current) return
+    const generation = workspaceGeneration.current
     checkinRef.current = true
     setBusyAction(site ? `checkin:${site.id}` : 'checkin:all')
     setAppError('')
     try {
       const response = await api.checkin(site ? [site.id] : undefined)
+      if (generation !== workspaceGeneration.current) return
       const messages = response.results.map((result: CheckinResult) => {
         const resultSite = sites.find((item) => item.id === result.siteId)
         return `${resultSite?.name ?? '站点'}：${result.message}`
@@ -373,114 +482,132 @@ function App() {
       showNotice(noticeMessage, allCompleted ? 'success' : 'attention')
       await refreshDashboard(true)
     } catch (error) {
-      handleError(error)
+      if (generation === workspaceGeneration.current) handleError(error)
     } finally {
-      checkinRef.current = false
-      setBusyAction(null)
+      if (generation === workspaceGeneration.current) {
+        checkinRef.current = false
+        setBusyAction(null)
+      }
     }
   }
 
   async function saveSite(input: SiteInput) {
     if (actionBusy) return
+    const generation = workspaceGeneration.current
     const editing = dialog?.type === 'site' ? dialog.site : null
     setBusyAction('site-save')
     setAppError('')
     try {
       const saved = editing ? await api.updateSite(editing.id, input) : await api.createSite(input)
+      if (generation !== workspaceGeneration.current) return
       setDialog(null)
       showNotice(editing ? '网站信息已保存。' : '网站已添加。')
       const next = await refreshDashboard(true)
+      if (generation !== workspaceGeneration.current) return
       const updatedSite = next && next.sites.find((item) => item.id === saved.id)
       if (updatedSite && updatedSite.mode !== 'bookmark' && !updatedSite.credentialConfigured) {
         setDialog({ type: 'credentials', site: updatedSite })
         showNotice('网站已保存，请继续配置登录凭据。')
       }
     } catch (error) {
+      if (generation !== workspaceGeneration.current) return
       handleError(error)
       throw error
     } finally {
-      setBusyAction(null)
+      if (generation === workspaceGeneration.current) setBusyAction(null)
     }
   }
 
   async function saveCredentials(site: Site, input: { kind: 'bearer' | 'cookie' | 'password'; value?: string; refreshToken?: string; userId?: string; username?: string; password?: string }) {
     if (actionBusy) return
+    const generation = workspaceGeneration.current
     setBusyAction(`credentials:${site.id}`)
     setAppError('')
     try {
       await api.saveCredentials(site.id, input)
+      if (generation !== workspaceGeneration.current) return
       setDialog(null)
       showNotice(`${site.name}的凭据已保存。`)
       await refreshDashboard(true)
     } catch (error) {
+      if (generation !== workspaceGeneration.current) return
       handleError(error)
       throw error
     } finally {
-      setBusyAction(null)
+      if (generation === workspaceGeneration.current) setBusyAction(null)
     }
   }
 
   async function clearCredentials(site: Site) {
     if (actionBusy) return
+    const generation = workspaceGeneration.current
     setBusyAction(`credentials:${site.id}`)
     setAppError('')
     try {
       await api.clearCredentials(site.id)
+      if (generation !== workspaceGeneration.current) return
       setDialog(null)
       showNotice(`${site.name}的凭据已清除。`)
       await refreshDashboard(true)
     } catch (error) {
+      if (generation !== workspaceGeneration.current) return
       handleError(error)
       throw error
     } finally {
-      setBusyAction(null)
+      if (generation === workspaceGeneration.current) setBusyAction(null)
     }
   }
 
   async function deleteSite(site: Site) {
     if (actionBusy) return
+    const generation = workspaceGeneration.current
     setBusyAction(`delete:${site.id}`)
     setAppError('')
     try {
       await api.deleteSite(site.id)
+      if (generation !== workspaceGeneration.current) return
       setDialog(null)
       showNotice(`${site.name}已删除。`)
       await refreshDashboard(true)
     } catch (error) {
-      handleError(error)
+      if (generation === workspaceGeneration.current) handleError(error)
     } finally {
-      setBusyAction(null)
+      if (generation === workspaceGeneration.current) setBusyAction(null)
     }
   }
 
   async function updateSite(site: Site, values: Partial<Pick<Site, 'enabled' | 'autoEnabled'>>) {
     if (actionBusy) return
+    const generation = workspaceGeneration.current
     setBusyAction(`site-update:${site.id}`)
     setAppError('')
     try {
       await api.updateSite(site.id, values)
+      if (generation !== workspaceGeneration.current) return
       await refreshDashboard(true)
     } catch (error) {
-      handleError(error)
+      if (generation === workspaceGeneration.current) handleError(error)
     } finally {
-      setBusyAction(null)
+      if (generation === workspaceGeneration.current) setBusyAction(null)
     }
   }
 
   async function updateSettings(values: { autoEnabled: boolean; dailyHour: number }) {
     if (actionBusy || !dashboard) return
+    const generation = workspaceGeneration.current
     setBusyAction('settings')
     setAppError('')
     try {
       const settings = await api.updateSettings(values)
+      if (generation !== workspaceGeneration.current) return
       setDashboard((current) => current ? { ...current, settings } : current)
       setHourDraft(settings.dailyHour)
       showNotice(settings.autoEnabled ? '自动任务已开启。' : '自动任务已暂停。')
       await refreshDashboard(true)
     } catch (error) {
-      handleError(error)
+      if (generation === workspaceGeneration.current) handleError(error)
     } finally {
-      setBusyAction(null)
+      if (generation === workspaceGeneration.current) setBusyAction(null)
     }
   }
 
@@ -693,7 +820,7 @@ function App() {
   }
 
   if (sessionBusy || dashboardBusy) return <LoadingScreen />
-  if (!session?.authenticated) {
+  if (!session?.authenticated || !session.user) {
     return <LoginPage session={session} sessionError={sessionError} busy={busyAction === 'login'} onLogin={login} onRetry={() => void loadSession()} />
   }
   if (!dashboard) {
@@ -710,12 +837,15 @@ function App() {
     )
   }
 
-  const title = section === 'overview' ? '网站总览' : section === 'history' ? '签到记录' : '自动任务'
+  const navigation = navItems.filter((item) => item.id !== 'users' || session.user!.role === 'admin')
+  const title = section === 'overview' ? '网站总览' : section === 'history' ? '签到记录' : section === 'users' ? '用户管理' : '自动任务'
   const subtitle = section === 'overview'
     ? '管理你的常用站点与每日签到。'
     : section === 'history'
       ? '按时间查看站点运行结果。'
-      : '设置每天的自动签到时间与站点。'
+      : section === 'users'
+        ? '创建会员账户并管理登录权限。'
+        : '设置每天的自动签到时间与站点。'
 
   return (
     <div className="app-shell">
@@ -727,7 +857,7 @@ function App() {
         </div>
         <div className="sidebar-label">工作空间</div>
         <nav className="primary-nav" aria-label="主导航">
-          {navItems.map((item) => {
+          {navigation.map((item) => {
             const Icon = item.icon
             return (
               <button key={item.id} type="button" className={`nav-link ${section === item.id ? 'nav-link-active' : ''}`} onClick={() => setSection(item.id)} aria-current={section === item.id ? 'page' : undefined}>
@@ -742,11 +872,13 @@ function App() {
         <div className="sidebar-tip">
           <span><ShieldCheck size={16} /></span>
           <strong>保持掌控</strong>
-          <p>站点状态实时同步，敏感凭据仅用于签到请求。</p>
+          <p>网站、凭据和自动任务保存在你的账户空间。</p>
         </div>
         <div className="sidebar-user">
-          <span className="user-avatar">我</span>
-          <div className="user-copy"><strong>个人空间</strong><span>签到台已连接</span></div>
+          <button type="button" className="account-identity" onClick={() => setDialog({ type: 'account' })} disabled={actionBusy} aria-label="账户设置">
+            <span className="user-avatar">{session.user.username.slice(0, 1).toUpperCase()}</span>
+            <span className="user-copy"><strong>{session.user.username}</strong><span>{session.user.role === 'admin' ? '管理员' : '会员'} · 账户设置</span></span>
+          </button>
           <button type="button" className="icon-button logout-button" onClick={() => void logout()} disabled={actionBusy} aria-label="退出登录" title="退出登录"><LogOut size={16} /></button>
         </div>
       </aside>
@@ -754,7 +886,8 @@ function App() {
       <div className="mobile-topbar">
         <span className="brand-mark"><CheckCheck size={20} /></span>
         <strong>签到台</strong>
-        <button type="button" className="icon-button" onClick={() => void logout()} disabled={actionBusy} aria-label="退出登录"><LogOut size={16} /></button>
+        <button type="button" className="mobile-account-button" onClick={() => setDialog({ type: 'account' })} disabled={actionBusy} aria-label="账户设置"><KeyRound size={15} /><span>{session.user.username}</span></button>
+        <button type="button" className="icon-button mobile-logout" onClick={() => void logout()} disabled={actionBusy} aria-label="退出登录"><LogOut size={16} /></button>
       </div>
 
       <main className="main-content">
@@ -788,16 +921,19 @@ function App() {
           {section === 'overview' && renderOverview()}
           {section === 'history' && renderHistory()}
           {section === 'automation' && renderAutomation()}
+          {section === 'users' && session.user.role === 'admin' && <UserManagement key={session.user.id} onSessionError={handleUserSessionError} />}
         </div>
         <footer className="page-footer"><span>签到台</span><span>·</span><span>所有时间均为北京时间</span></footer>
       </main>
 
-      <nav className="mobile-nav" aria-label="主导航">
-        {navItems.map((item) => {
+      <nav className={`mobile-nav ${session.user.role === 'admin' ? 'mobile-nav-admin' : ''}`} aria-label="主导航">
+        {navigation.map((item) => {
           const Icon = item.icon
           return <button key={item.id} type="button" className={section === item.id ? 'mobile-nav-active' : ''} onClick={() => setSection(item.id)} aria-current={section === item.id ? 'page' : undefined}><Icon size={19} /><span>{item.label}</span></button>
         })}
       </nav>
+
+      {dialog?.type === 'account' && <AccountModal user={session.user} busy={busyAction === 'account-password'} onClose={() => setDialog(null)} onSave={changePassword} />}
 
       {dialog?.type === 'site' && (
         <SiteEditorModal

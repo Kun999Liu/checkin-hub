@@ -44,6 +44,7 @@ export interface Settings {
 }
 
 export interface Dashboard {
+  ownerId: string
   sites: Site[]
   runs: Run[]
   settings: Settings
@@ -52,6 +53,18 @@ export interface Dashboard {
 export interface Session {
   authenticated: boolean
   configured: boolean
+  user: SessionUser | null
+}
+
+export interface SessionUser {
+  id: string
+  username: string
+  role: 'admin' | 'member'
+}
+
+export interface ManagedUser extends SessionUser {
+  disabled: boolean
+  createdAt: string
 }
 
 export interface CheckinResult {

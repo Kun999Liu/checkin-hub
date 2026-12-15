@@ -6,12 +6,31 @@ export interface Env {
   ENCRYPTION_KEY: string;
 }
 
+export type UserRole = 'admin' | 'member';
+
+export interface UserRow {
+  id: string;
+  username: string;
+  password_hash: string | null;
+  role: UserRole;
+  disabled: number;
+  session_version: number;
+  created_at: string;
+}
+
+export interface PublicUser {
+  id: string;
+  username: string;
+  role: UserRole;
+}
+
 export type Status = 'idle' | 'running' | 'success' | 'already' | 'failed' | 'needs_auth' | 'needs_action';
 export type Mode = 'checkin' | 'login' | 'bookmark';
 export type Adapter = 'sub2api' | 'agentrouter' | 'http' | 'none';
 
 export interface SiteRow {
   id: string;
+  owner_id?: string;
   name: string;
   url: string;
   mode: Mode;
@@ -37,6 +56,7 @@ export interface Credential {
 
 export interface RunRow {
   id: string;
+  owner_id?: string;
   site_id: string;
   site_name: string;
   trigger: 'manual' | 'scheduled';

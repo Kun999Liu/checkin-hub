@@ -807,7 +807,7 @@ function App() {
                   ))}
                 </select>
               </div>
-              <p>调度器每小时检查，在所选时间到达后运行当天任务。</p>
+              <p>调度器每小时检查，在所选时间到达后运行。失败后间隔至少一小时重试，每天最多三次。登录失效或需要验证时，请先处理凭据或原站提示。</p>
               <button
                 type="button"
                 className="button button-outline button-small save-hour-button"

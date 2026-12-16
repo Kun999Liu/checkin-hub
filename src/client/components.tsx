@@ -46,9 +46,8 @@ export function isCheckinSite(site: Site) {
 }
 
 function formatBalance(value: number, currency: 'USD' | 'quota') {
-  if (currency === 'quota') return `${new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 6 }).format(value)} 额度`
-  if (value !== 0 && Math.abs(value) < 0.000001) return `${value < 0 ? '-' : ''}$${Math.abs(value).toPrecision(3)}`
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(value)
+  if (currency === 'quota') return `${new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)} 额度`
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
 }
 
 const statusDetails: Record<string, { label: string; tone: string; icon: typeof CircleDashed }> = {

@@ -7,6 +7,7 @@ import type { CheckinResult, Credential, SiteRow } from '../src/worker/types.ts'
 
 let runtime: Miniflare;
 let redirectResponse = false;
+let omniaiCheckedIn = false;
 const outbound: Array<{ url: string; method: string; authorization: string | null }> = [];
 const credential: Credential = { kind: 'bearer', value: 'workerd-test-only-token' };
 const site: SiteRow = {
@@ -46,9 +47,10 @@ before(async () => {
       }
       const url = new URL(request.url);
       if (url.hostname === 'sub.omniai.cc') {
+        if (request.method === 'POST') omniaiCheckedIn = true;
         return Response.json({ code: 0, data: request.method === 'POST'
-          ? { amount: 60 }
-          : { enabled: true, checked_in: false, can_checkin: true, amount: 60 } });
+          ? { amount: '60.00000000' }
+          : { enabled: true, checked_in: omniaiCheckedIn, can_checkin: !omniaiCheckedIn, amount: '60.00000000' } });
       }
       if (url.hostname === 'apikey.casa') {
         return Response.json({ code: 0, data: { checked_in: request.method === 'POST', reward: 25 } });
@@ -116,7 +118,7 @@ const otherProtocols: Array<{ name: string; target: SiteRow; authorization?: Cre
   {
     name: 'OmniAI',
     target: { ...site, url: 'https://sub.omniai.cc' },
-    calls: [['https://sub.omniai.cc/api/checkin/status', 'GET'], ['https://sub.omniai.cc/api/checkin', 'POST']],
+    calls: [['https://sub.omniai.cc/api/checkin/status', 'GET'], ['https://sub.omniai.cc/api/checkin', 'POST'], ['https://sub.omniai.cc/api/checkin/status', 'GET']],
   },
   {
     name: 'APIKey.Casa',
@@ -148,6 +150,7 @@ for (const { name, target, authorization, calls } of otherProtocols) {
   test(`native workerd fetch completes the ${name} adapter with deployed compatibility settings`, async () => {
     outbound.length = 0;
     redirectResponse = false;
+    omniaiCheckedIn = false;
     const result = await runNativeCheckin(target, authorization);
     assert.equal(result.status, 'success');
     assert.deepEqual(outbound.map(({ url, method }) => [url, method]), calls);

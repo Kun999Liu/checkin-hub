@@ -60,7 +60,7 @@
 | 协议 | 签到接口 | 成功判断 |
 | --- | --- | --- |
 | Sub2API | GET、POST `/api/v1/user/checkin` | `code` 为 0，领取响应 `data.status.claimed_today` 为 true |
-| OmniAI 日历 | GET `/api/checkin/status`，POST `/api/checkin` | `code` 为 0，奖励金额有效且未明确返回未签到 |
+| OmniAI 日历 | GET `/api/checkin/status`，POST `/api/checkin` | 支持数字或十进制字符串奖励，提交后再次查询，`checked_in` 为 true |
 | 兑换签到 | GET、POST `/api/v1/redeem/checkin` | `code` 为 0，`data.checked_in` 为 true |
 | 贾维斯福利 | GET `/perks/api/status`，POST `/perks/api/checkin` | 签到后重新查询状态，`checkin.done` 为 true |
 | New API | POST `/api/user/checkin` | `success` 为 true，或明确返回今日已签到 |
@@ -74,7 +74,7 @@ KeyRuo 的公开客户端支持 Sub2API 签到协议。贾维斯使用独立福�
 
 ## 账户余额
 
-支持的签到站点会显示可用余额及查询时间，可单独刷新或点击页面顶部“刷新余额”批量查询。保存凭据后会查询一次余额，成功签到后也会更新。每次查询按用户隔离，并与签到共用站点执行锁。
+支持的签到站点会显示可用余额及查询时间，金额四舍五入并固定显示两位小数。可单独刷新或点击页面顶部“刷新余额”批量查询。保存凭据后会查询一次余额，成功签到后也会更新。每次查询按用户隔离，并与签到共用站点执行锁。
 
 Sub2API、OmniAI、兑换签到和贾维斯使用 `GET /api/v1/auth/me` 返回的 `balance`，单位为美元。New API 使用 `GET /api/user/self` 返回的原始 `quota`，显示为额度。查询失败或响应缺少有效数值时显示提示与查询时间，确认的零余额会正常显示。
 
@@ -147,7 +147,7 @@ npm run deploy
 
 打开命令输出的 `workers.dev` 地址，使用用户名 `admin` 和管理员初始密码登录，然后配置各站点凭证或创建用户。各用户的自动任务默认关闭，需要在自己的面板开启总开关并选择站点。
 
-Cloudflare Cron 每小时整点触发，转换到北京时间后检查指定执行小时。当日到达指定小时后执行一次，实际触发可能有平台调度延迟。成功站点会跳过重复请求，自动任务失败后可在面板手动重试。失败的手动尝试不会阻止当天自动任务。Cron 配置变更可能需要几分钟生效。
+Cloudflare Cron 每小时整点触发，转换到北京时间后检查指定执行小时。当日到达指定小时后开始执行，实际触发可能有平台调度延迟。失败或执行中断的自动任务会在间隔至少一小时后的调度中重试，每个站点每天最多自动尝试三次。确认成功或已签到后停止当天自动请求，登录失效或需要原站验证时提示用户处理。失败的手动尝试不计入自动次数，仍可在面板手动重试。各站点独立处理，单站异常后继续检查后续站点。Cron 配置变更可能需要几分钟生效。
 
 修改 `ENCRYPTION_KEY` 会导致原有凭证无法解密，需要重新输入各站点凭证。保留该 Secret 用于后续发布。修改 `SESSION_SECRET` 可使现有登录会话失效。
 

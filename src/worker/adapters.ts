@@ -225,14 +225,26 @@ async function executeSub2Api(
   const claimData = dataFrom(claimReply);
   if (!claimData || claimData.success === false) return resultWithCredential(context, 'failed', '签到结果响应格式无法识别');
 
+  const claimAmount = isOmniAi && typeof claimData.amount === 'string' && /^\d+(?:\.\d+)?$/.test(claimData.amount)
+    ? Number(claimData.amount)
+    : claimData.amount;
   const claimConfirmed = isXingchi
     ? isRecord(claimData.status) && claimData.status.claimed_today === true
     : isOmniAi
-      ? typeof claimData.amount === 'number' && Number.isFinite(claimData.amount) && claimData.checked_in !== false
+      ? typeof claimAmount === 'number' && Number.isFinite(claimAmount) && claimAmount >= 0 && claimData.checked_in !== false
       : claimData.checked_in === true;
   if (!claimConfirmed) return resultWithCredential(context, 'failed', '站点未确认签到完成，请刷新网站核实');
 
-  return resultWithCredential(context, 'success', amountMessage(claimData, '签到成功，奖励'));
+  if (isOmniAi) {
+    const confirmed = await requestSub2Api(request, resolvedUrl, endpoints.statusPath, 'GET', context);
+    const confirmationFailure = failedApiReply(confirmed, context, false);
+    if (confirmationFailure) return confirmationFailure;
+    if (dataFrom(confirmed)?.checked_in !== true) {
+      return resultWithCredential(context, 'failed', 'OmniAI 未确认今日签到完成，请稍后重试');
+    }
+  }
+
+  return resultWithCredential(context, 'success', amountMessage({ ...claimData, amount: claimAmount }, '签到成功，奖励'));
 }
 
 function jarvisFailure(reply: ApiReply, context: RunContext): CheckinResult | null {

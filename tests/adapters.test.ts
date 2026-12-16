@@ -158,7 +158,10 @@ test('newly configured public domains use their selected protocol, not a domain 
     ['omniai', { checked_in: false }, { amount: 12 }, '/api/checkin'],
     ['casa', { checked_in: false }, { checked_in: true }, '/api/v1/redeem/checkin'],
   ] as const) {
-    const mock = mockRequests([json(envelope(status)), json(envelope(claim))]);
+    const mock = mockRequests([
+      json(envelope(status)), json(envelope(claim)),
+      ...(protocol === 'omniai' ? [json(envelope({ checked_in: true }))] : []),
+    ]);
     const result = await executeAdapter(configuredSite({ protocol }), token, mock.request);
     assert.equal(result.status, 'success');
     assert.equal(mock.calls[1].url, `https://example.com${expectedPath}`);
@@ -257,6 +260,7 @@ test('OmniAI uses the standalone calendar API and its claimed amount', async () 
   const mock = mockRequests([
     json(envelope({ enabled: true, checked_in: false, can_checkin: true, amount: 60, month: '2026-12' })),
     json(envelope({ amount: 60 })),
+    json(envelope({ checked_in: true })),
   ]);
   const result = await executeAdapter(site('https://sub.omniai.cc'), token, mock.request);
   assert.equal(result.status, 'success');
@@ -264,8 +268,61 @@ test('OmniAI uses the standalone calendar API and its claimed amount', async () 
   assert.deepEqual(mock.calls.map(({ url, init }) => [url, init.method]), [
     ['https://sub.omniai.cc/api/checkin/status', 'GET'],
     ['https://sub.omniai.cc/api/checkin', 'POST'],
+    ['https://sub.omniai.cc/api/checkin/status', 'GET'],
   ]);
   assert.equal(mock.calls[1].init.body, undefined);
+});
+
+test('OmniAI accepts decimal-string rewards and verifies completion after claiming', async () => {
+  for (const target of [site('https://sub.omniai.cc'), configuredSite({ protocol: 'omniai' })]) {
+    for (const [amount, displayed] of [['418.00000000', '418'], ['0.00000000', '0'], [60, '60'], [0, '0']] as const) {
+      const mock = mockRequests([
+        json(envelope({ checked_in: false, can_checkin: true, amount })),
+        json(envelope({ amount, balance: '7574.40054440' })),
+        json(envelope({ checked_in: true, amount })),
+      ]);
+      const result = await executeAdapter(target, token, mock.request);
+      assert.equal(result.status, 'success');
+      assert.equal(result.message, `签到成功，奖励 ${displayed}`);
+      assert.deepEqual(mock.calls.map(({ url, init }) => [new URL(url).pathname, init.method]), [
+        ['/api/checkin/status', 'GET'], ['/api/checkin', 'POST'], ['/api/checkin/status', 'GET'],
+      ]);
+    }
+  }
+});
+
+test('OmniAI requires a confirmed completed status after a successful claim response', async () => {
+  for (const status of [{ checked_in: false }, { checked_in: 'true' }, {}]) {
+    const mock = mockRequests([
+      json(envelope({ checked_in: false })),
+      json(envelope({ amount: 60 })),
+      json(envelope(status)),
+    ]);
+    assert.equal((await executeAdapter(site('https://sub.omniai.cc'), token, mock.request)).status, 'failed');
+  }
+});
+
+test('OmniAI rejects malformed or negative claim rewards', async () => {
+  for (const amount of ['', ' ', 'Infinity', 'NaN', '0x10', '60 USD', '-5.00', '9'.repeat(400), -5, null, {}, []]) {
+    const mock = mockRequests([
+      json(envelope({ checked_in: false })), json(envelope({ amount })), json(envelope({ checked_in: true })),
+    ]);
+    assert.equal((await executeAdapter(site('https://sub.omniai.cc'), token, mock.request)).status, 'failed');
+  }
+});
+
+test('OmniAI keeps refreshed credentials when completion verification fails', async () => {
+  const mock = mockRequests([
+    json(envelope({ checked_in: false })),
+    json(envelope({ amount: '418.00000000' })),
+    json({ code: 'UNAUTHORIZED' }, 401),
+    json(envelope({ access_token: 'verified-access', refresh_token: 'verified-refresh' })),
+    json(envelope({ checked_in: false })),
+  ]);
+  const result = await executeAdapter(site('https://sub.omniai.cc'), { ...token, refreshToken: 'old-refresh' }, mock.request);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.credential?.value, 'verified-access');
+  assert.equal(result.credential?.refreshToken, 'verified-refresh');
 });
 
 test('APIKey.Casa checks the redeem endpoint and uses checked_in confirmation', async () => {
@@ -362,6 +419,7 @@ test('401 refresh rotates both tokens and retries the original endpoint once', a
     json(envelope({ access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600 })),
     json(envelope({ checked_in: false })),
     json(envelope({ amount: 60 })),
+    json(envelope({ checked_in: true })),
   ]);
   const result = await executeAdapter(site('https://sub.omniai.cc'), original, mock.request);
   assert.equal(result.status, 'success');

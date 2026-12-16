@@ -1,11 +1,11 @@
 # 站点协议调查
 
-调查时间为 2026-12-14 至 2026-12-15。依据为站点公开页面、公开设置和部署中的前端 JavaScript，无需用户凭证。
+调查时间为 2026-12-14 至 2026-12-16。依据为站点公开页面、公开设置和部署中的前端 JavaScript。OmniAI 金额类型另经管理员自己的账户状态响应核实。
 
 | 站点 | 查询 | 执行 | 成功确认 |
 | --- | --- | --- | --- |
 | 星驰 API | GET /api/v1/user/checkin | POST 同一路径，无请求体 | code 为 0，data.status.claimed_today 为 true |
-| OmniAI | GET /api/checkin/status | POST /api/checkin，无请求体 | code 为 0，data.amount 为有限数字，checked_in 不为 false |
+| OmniAI | GET /api/checkin/status | POST /api/checkin，无请求体 | code 为 0，data.amount 为有效非负金额，提交后再次查询 checked_in 为 true |
 | 大肥鱼 | GET /api/v1/redeem/checkin | POST 同一路径，无请求体 | code 为 0，data.checked_in 为 true |
 | AgentRouter | 登录结果 | POST /api/user/login?turnstile= | success 为 true，data.checked_in 为 true |
 | 贾维斯公益站 | GET /perks/api/status | POST /perks/api/checkin | 再次查询状态，checkin.done 为 true |
@@ -20,6 +20,8 @@ AgentRouter 使用账号密码重新登录。Cookie 访问用户资料无法证�
 - [大肥鱼 RedeemView](https://apikey.casa/assets/RedeemView-BnsB1fCw.js)
 - [AgentRouter 部署客户端](https://agentrouter.org/assets/index-CSgceqDE.js)
 - [AgentRouter 公开状态与 FAQ](https://agentrouter.org/api/status)
+
+2026-12-16 核实 OmniAI 金额字段可使用十进制字符串，例如 `"418.00000000"`。适配器接受数字及严格十进制字符串，并在提交签到后重新读取 `checked_in` 确认完成。公开日历页面同样在领取后重新查询状态。[OmniAI 日历](https://sub.omniai.cc/checkin/)
 
 部署文件哈希随站点发布而变化。测试依据以上已观察字段构造响应，真实账号返回需要首次配置后确认。
 

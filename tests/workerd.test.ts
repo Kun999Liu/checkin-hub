@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { build } from 'esbuild';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
-import type { CheckinResult, Credential, SiteRow } from '../src/worker/types.ts';
+import type { BalanceResult, CheckinResult, Credential, SiteRow } from '../src/worker/types.ts';
 
 let runtime: Miniflare;
 let redirectResponse = false;
@@ -22,11 +22,11 @@ before(async () => {
   const bundle = await build({
     stdin: {
       contents: `
-        import { executeAdapter } from './src/worker/adapters.ts';
+        import { executeAdapter, queryBalance } from './src/worker/adapters.ts';
         export default {
           async fetch(request) {
-            const { site, credential } = await request.json();
-            return Response.json(await executeAdapter(site, credential));
+            const { site, credential, balance } = await request.json();
+            return Response.json(balance ? await queryBalance(site, credential) : await executeAdapter(site, credential));
           }
         };
       `,
@@ -62,7 +62,21 @@ before(async () => {
         return Response.json({ success: true, data: { checked_in: true } });
       }
       if (url.hostname === 'newapi.example.com') {
+        if (request.method === 'POST' && url.pathname === '/api/user/login') {
+          assert.deepEqual(await request.json(), { username: 'workerd-test-account', password: 'workerd-test-only-password' });
+          return Response.json(
+            { success: true, data: { id: 42, checked_in: true } },
+            { headers: { 'set-cookie': 'session=workerd-session; Path=/; HttpOnly' } },
+          );
+        }
+        if (request.method === 'GET' && url.pathname === '/api/status') {
+          return Response.json({ success: true, data: { quota_per_unit: 500000, display_in_currency: true } });
+        }
         assert.equal(request.headers.get('new-api-user'), '42');
+        if (request.method === 'GET' && url.pathname === '/api/user/self') {
+          assert.equal(request.headers.get('cookie'), 'session=workerd-session');
+          return Response.json({ success: true, data: { quota: 1250000 } });
+        }
         return Response.json({ success: true, data: { quota: 5 } });
       }
       if (url.hostname === 'custom.example.com') {
@@ -91,6 +105,15 @@ async function runNativeCheckin(target = site, authorization = credential): Prom
   return response.json() as Promise<CheckinResult>;
 }
 
+async function runNativeBalance(target = site, authorization = credential): Promise<BalanceResult> {
+  const response = await runtime.dispatchFetch('https://checkin.test/run', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ site: target, credential: authorization, balance: true }),
+  });
+  assert.equal(response.status, 200);
+  return response.json() as Promise<BalanceResult>;
+}
+
 test('native workerd fetch completes the real adapter GET and POST with deployed compatibility settings', async () => {
   outbound.length = 0;
   redirectResponse = false;
@@ -112,6 +135,26 @@ test('native workerd fetch rejects redirects without contacting the destination 
     { url: 'https://xingchiapi.com/api/v1/user/checkin', method: 'GET' },
   ]);
   assert.ok(!outbound.some(({ url }) => url.startsWith('https://redirect-target.example.com')));
+});
+
+test('native workerd fetch keeps a New API login session cookie for balance without persisting it', async () => {
+  outbound.length = 0;
+  redirectResponse = false;
+  const target: SiteRow = {
+    ...site, url: 'https://newapi.example.com', mode: 'account', adapter: 'http',
+    checkin_config: JSON.stringify({ protocol: 'newapi' }),
+  };
+  const authorization: Credential = { kind: 'password', value: '', username: 'workerd-test-account', password: 'workerd-test-only-password' };
+  const result = await runNativeBalance(target, authorization);
+  assert.equal(result.status, 'success');
+  assert.equal(result.value, 2.5);
+  assert.equal(result.currency, 'USD');
+  assert.deepEqual(result.credential, authorization);
+  assert.deepEqual(outbound.map(({ url, method }) => [url, method]), [
+    ['https://newapi.example.com/api/user/login', 'POST'],
+    ['https://newapi.example.com/api/user/self', 'GET'],
+    ['https://newapi.example.com/api/status', 'GET'],
+  ]);
 });
 
 const otherProtocols: Array<{ name: string; target: SiteRow; authorization?: Credential; calls: Array<[string, string]> }> = [

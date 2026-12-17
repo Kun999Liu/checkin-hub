@@ -1,0 +1,36 @@
+import { protocolSupportsPassword } from '../shared/checkin'
+import type { CheckinResult, Site } from './types'
+
+export function reconcileRunningBatchResults(results: CheckinResult[], sites: Site[]) {
+  return results.map((result) => {
+    if (result.status !== 'running') return result
+    const site = sites.find((item) => item.id === result.siteId)
+    if (!site) return { ...result, status: 'needs_action', message: '网站已不存在，请刷新网站列表。' }
+    if (site.status === 'running' || site.todayStatus === 'running') return result
+    if (site.todayStatus) return { ...result, status: site.todayStatus, message: site.lastMessage ?? '运行结果已同步。' }
+    return { ...result, status: 'failed', message: '站点当前未运行，本次签到未执行，请重试。' }
+  })
+}
+
+export function isSiteComplete(site: Site) {
+  return (site.mode === 'checkin' || site.mode === 'login')
+    && (site.todayStatus === 'success' || site.todayStatus === 'already')
+}
+
+export function supportsPasswordLogin(site: Pick<Site, 'adapter' | 'checkinConfig'>) {
+  if (site.adapter === 'agentrouter' || site.adapter === 'sub2api') return true
+  return site.adapter === 'http' && Boolean(site.checkinConfig && protocolSupportsPassword(site.checkinConfig.protocol))
+}
+
+export function requiresPasswordLogin(site: Pick<Site, 'adapter'>) {
+  return site.adapter === 'agentrouter'
+}
+
+export function needsSiteAttention(site: Site, now = Date.now()) {
+  if (!site.enabled || site.mode === 'bookmark') return false
+  return !site.credentialConfigured
+    || (requiresPasswordLogin(site) && site.credentialKind !== 'password')
+    || (site.credentialKind !== 'password' && Boolean(site.credentialExpiresAt && Date.parse(site.credentialExpiresAt) <= now && !site.hasRefreshToken))
+    || Boolean(site.balance && site.balance.status !== 'success')
+    || (['checkin', 'login'].includes(site.mode) && ['failed', 'needs_auth', 'needs_action'].includes(site.todayStatus ?? ''))
+}

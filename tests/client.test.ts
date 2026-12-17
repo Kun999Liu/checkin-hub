@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SiteCard } from '../src/client/components.tsx';
+import { CredentialsModal, SiteCard } from '../src/client/components.tsx';
+import { isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, supportsPasswordLogin } from '../src/client/site-state.ts';
+import { HistoryPanel } from '../src/client/HistoryPanel.tsx';
 import type { Site } from '../src/client/types.ts';
 
 const site: Site = {
@@ -30,6 +32,113 @@ test('site cards display balances rounded to exactly two decimal places', () => 
       onCheckin() {}, onRefreshBalance() {}, onEdit() {},
       onCredentials() {}, onDelete() {}, onToggleEnabled() {},
     }));
-    assert.equal(markup.match(/<strong class="balance-value">([^<]+)<\/strong>/)?.[1], expected);
+    assert.equal(markup.match(/<span class="balance-number">([^<]+)<\/span>/)?.[1], expected.replace(/ 额度$/, ''));
+    assert.equal(markup.includes('<span class="balance-unit">额度</span>'), currency === 'quota');
   }
+});
+
+test('configured sites expose a clear safe link to open the provider directly', () => {
+  const configured = renderToStaticMarkup(createElement(SiteCard, {
+    site, busy: false, running: false, refreshingBalance: false,
+    onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
+  }));
+  assert.match(configured, /class="site-url site-url-credentialed" href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer"/);
+  assert.match(configured, /打开网站/);
+
+  const unconfigured = renderToStaticMarkup(createElement(SiteCard, {
+    site: { ...site, credentialConfigured: false }, busy: false, running: false, refreshingBalance: false,
+    onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
+  }));
+  assert.doesNotMatch(unconfigured, /site-url-credentialed/);
+});
+
+test('attention filtering distinguishes disabled sites, bookmarks, authorization and failed balances', () => {
+  const now = Date.parse('2026-12-16T01:00:00Z');
+  assert.equal(needsSiteAttention(site, now), false);
+  assert.equal(needsSiteAttention({ ...site, credentialConfigured: false }, now), true);
+  assert.equal(needsSiteAttention({ ...site, enabled: false, credentialConfigured: false }, now), false);
+  assert.equal(needsSiteAttention({ ...site, mode: 'bookmark', credentialConfigured: false }, now), false);
+  assert.equal(needsSiteAttention({ ...site, credentialExpiresAt: '2026-12-15T00:00:00Z' }, now), true);
+  assert.equal(needsSiteAttention({ ...site, credentialExpiresAt: '2026-12-15T00:00:00Z', hasRefreshToken: true }, now), false);
+  assert.equal(needsSiteAttention({ ...site, mode: 'checkin', todayStatus: 'failed' }, now), true);
+  assert.equal(needsSiteAttention({ ...site, balance: { siteId: site.id, status: 'failed', value: null, currency: null, message: '连接失败', checkedAt: '2026-12-16T00:00:00Z' } }, now), true);
+  assert.equal(isSiteComplete({ ...site, mode: 'account', todayStatus: 'success' }), false);
+  assert.equal(isSiteComplete({ ...site, mode: 'checkin', todayStatus: 'already' }), true);
+});
+
+test('password credentials show account login state without token expiry warnings', () => {
+  const markup = renderToStaticMarkup(createElement(SiteCard, {
+    site: { ...site, credentialKind: 'password', credentialExpiresAt: '2026-12-15T00:00:00Z', hasRefreshToken: false },
+    busy: false, running: false, refreshingBalance: false,
+    onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
+  }));
+  assert.match(markup, /账号密码已保存/);
+  assert.match(markup, /执行前自动登录/);
+  assert.doesNotMatch(markup, /令牌已过期/);
+  assert.doesNotMatch(markup, /令牌有效期/);
+  assert.equal(needsSiteAttention({ ...site, credentialKind: 'password', credentialExpiresAt: '2026-12-15T00:00:00Z' }, Date.parse('2026-12-16T01:00:00Z')), false);
+  assert.equal(supportsPasswordLogin({ adapter: 'http', checkinConfig: { protocol: 'sub2api' } }), true);
+  assert.equal(supportsPasswordLogin({ adapter: 'http', checkinConfig: { protocol: 'jarvis' } }), true);
+  assert.equal(supportsPasswordLogin({ adapter: 'http', checkinConfig: { protocol: 'newapi' } }), true);
+  assert.equal(supportsPasswordLogin({ adapter: 'http', checkinConfig: { protocol: 'custom' } }), false);
+  assert.equal(supportsPasswordLogin({ adapter: 'none', checkinConfig: null }), false);
+});
+
+test('password-capable sites default to the account password form with a fallback selector', () => {
+  const markup = renderToStaticMarkup(createElement(CredentialsModal, {
+    site: { ...site, credentialKind: 'bearer' },
+    busy: false, onClose() {}, onSave: async () => {}, onClear: async () => {},
+  }));
+  assert.match(markup, /<option value="password" selected="">账号密码登录<\/option>/);
+  assert.match(markup, /id="credential-kind"/);
+  assert.match(markup, /Bearer 登录令牌/);
+  assert.match(markup, /id="credential-username"/);
+  assert.match(markup, /id="credential-password"/);
+  assert.match(markup, /autocomplete="username"/i);
+  assert.match(markup, /验证码或双重验证/);
+  assert.doesNotMatch(markup, /id="credential-value"/);
+
+  const newApi = renderToStaticMarkup(createElement(CredentialsModal, {
+    site: { ...site, checkinConfig: { protocol: 'newapi' }, credentialKind: 'cookie' },
+    busy: false, onClose() {}, onSave: async () => {}, onClear: async () => {},
+  }));
+  assert.match(newApi, /id="credential-username"/);
+  assert.match(newApi, /<option value="password" selected="">账号密码登录<\/option>/);
+  assert.match(newApi, /<option value="cookie">登录 Cookie<\/option>/);
+});
+
+test('custom HTTP credentials keep token and cookie choices without a password option', () => {
+  const markup = renderToStaticMarkup(createElement(CredentialsModal, {
+    site: {
+      ...site, checkinConfig: { protocol: 'custom', path: '/api/claim', method: 'POST', successPath: 'success', successValue: true }, credentialKind: null,
+    },
+    busy: false, onClose() {}, onSave: async () => {}, onClear: async () => {},
+  }));
+  assert.doesNotMatch(markup, /账号密码登录/);
+  assert.match(markup, /id="credential-kind"/);
+  assert.match(markup, /Bearer 登录令牌/);
+  assert.match(markup, /登录 Cookie/);
+  assert.match(markup, /id="credential-value"/);
+});
+
+test('batch results resolve lock collisions from dashboard status and remain retryable', () => {
+  const pending = { siteId: site.id, status: 'running', message: '此网站正在执行，请稍候' };
+  const completed = reconcileRunningBatchResults([pending], [
+    { ...site, mode: 'checkin', status: 'success', todayStatus: 'success', lastMessage: '签到成功' },
+  ]);
+  assert.deepEqual(completed, [{ siteId: site.id, status: 'success', message: '签到成功' }]);
+  assert.deepEqual(reconcileRunningBatchResults([pending], [{ ...site, status: 'running', todayStatus: 'running' }]), [pending]);
+  assert.equal(reconcileRunningBatchResults([pending], [{ ...site, status: 'idle', todayStatus: null }])[0].status, 'failed');
+});
+
+test('history groups records by Shanghai calendar day and exposes filtering controls', () => {
+  const markup = renderToStaticMarkup(createElement(HistoryPanel, {
+    runs: [{ id: 'history-1', siteId: site.id, siteName: site.name, status: 'success', message: '签到成功', trigger: 'scheduled', startedAt: '2026-12-15T16:30:00.000Z', finishedAt: '2026-12-15T16:30:01.000Z', day: '2026-12-16' }],
+    onOverview() {},
+  }));
+  assert.match(markup, /2026年12月16日/);
+  assert.match(markup, /运行结果/);
+  assert.match(markup, /触发方式/);
+  assert.match(markup, /最近 100 条运行记录/);
+  assert.match(markup, /00:30/);
 });

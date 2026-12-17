@@ -18,8 +18,8 @@ function site(url = 'https://xingchiapi.com'): SiteRow {
   };
 }
 
-function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 }
 
 function mockRequests(responses: Array<Response | Error>) {
@@ -98,6 +98,190 @@ test('Jarvis refreshes expired login once and verifies conflicts with the status
   assert.equal(mock.calls.filter(({ url }) => url.endsWith('/auth/refresh')).length, 1);
 });
 
+test('Sub2API password login performs check-in and keeps the original password credential', async () => {
+  const target = configuredSite({ protocol: 'sub2api' }, 'https://keyruo.com');
+  const mock = mockRequests([
+    json(envelope({ access_token: 'fresh-access', refresh_token: 'fresh-refresh', expires_in: 3600, user: { id: 7 } })),
+    json(envelope({ claimed_today: false, enabled: true, amount: 100 })),
+    json(envelope({ status: { claimed_today: true }, amount: 100 })),
+  ]);
+  const result = await executeAdapter(target, account, mock.request);
+  assert.equal(result.status, 'success');
+  assert.deepEqual(result.credential, account);
+  assert.deepEqual(mock.calls.map(({ url, init }) => [url, init.method]), [
+    ['https://keyruo.com/api/v1/auth/login', 'POST'],
+    ['https://keyruo.com/api/v1/user/checkin', 'GET'],
+    ['https://keyruo.com/api/v1/user/checkin', 'POST'],
+  ]);
+  assert.deepEqual(JSON.parse(String(mock.calls[0].init.body)), { email: account.username, password: account.password });
+  assert.equal(new Headers(mock.calls[0].init.headers).get('x-user-ui-request'), '1');
+  assert.equal(new Headers(mock.calls[0].init.headers).get('content-type'), 'application/json');
+  for (const call of mock.calls.slice(1)) {
+    assert.equal(new Headers(call.init.headers).get('authorization'), 'Bearer fresh-access');
+    assert.equal(new Headers(call.init.headers).get('x-user-ui-request'), '1');
+    assert.equal(new Headers(call.init.headers).get('cookie'), null);
+  }
+  assert.ok(mock.calls.every(({ init }) => init.redirect === 'error'));
+});
+
+test('Sub2API password login refreshes balances for Sub2API and Jarvis without replacing the password', async () => {
+  for (const [url, protocol] of [['https://openminds.one', 'sub2api'], ['https://keyruo.com', 'sub2api'], ['https://jarvisai.to', 'jarvis']] as const) {
+    const mock = mockRequests([
+      json(envelope({ access_token: 'balance-access', refresh_token: 'balance-refresh' })),
+      json(envelope({ balance: 405.38 })),
+    ]);
+    const result = await queryBalance(configuredSite({ protocol }, `${url}/dashboard`), account, mock.request);
+    assert.equal(result.status, 'success');
+    assert.equal(result.value, 405.38);
+    assert.equal(result.currency, 'USD');
+    assert.deepEqual(result.credential, account);
+    assert.deepEqual(mock.calls.map(({ url: callUrl, init }) => [callUrl, init.method]), [
+      [`${url}/api/v1/auth/login`, 'POST'],
+      [`${url}/api/v1/auth/me`, 'GET'],
+    ]);
+    assert.equal(new Headers(mock.calls[1].init.headers).get('authorization'), 'Bearer balance-access');
+  }
+});
+
+test('Sub2API password login maps verification, 2FA and credential failures without protected calls', async () => {
+  const target = configuredSite({ protocol: 'sub2api' }, 'https://openminds.one');
+  for (const [response, status] of [
+    [json({ code: 400, message: 'turnstile verification failed', reason: 'TURNSTILE_VERIFICATION_FAILED' }, 400), 'needs_action'],
+    [json(envelope({ requires_2fa: true, temp_token: 'private-temp-token' })), 'needs_action'],
+    [json({ code: 401, message: 'invalid email or password', reason: 'INVALID_CREDENTIALS' }, 401), 'needs_auth'],
+    [json({ code: 500, message: 'database error' }, 500), 'failed'],
+    [json(envelope({ user: { id: 1 } })), 'failed'],
+    [new Response('<html>challenge</html>', { status: 403, headers: { 'content-type': 'text/html' } }), 'needs_action'],
+  ] as const) {
+    const mock = mockRequests([response]);
+    const result = await executeAdapter(target, account, mock.request);
+    assert.equal(result.status, status);
+    assert.equal(mock.calls.length, 1);
+    assert.ok(!result.message.includes('private-temp-token'));
+  }
+  const businessFailure = mockRequests([json({ code: 401, message: 'invalid email or password', reason: 'INVALID_CREDENTIALS' })]);
+  assert.equal((await executeAdapter(target, account, businessFailure.request)).status, 'needs_auth');
+});
+
+test('Sub2API password sessions refresh temporary tokens once without replacing the password', async () => {
+  const mock = mockRequests([
+    json(envelope({ access_token: 'first-access', refresh_token: 'first-refresh' })),
+    json({ code: 'TOKEN_EXPIRED' }, 401),
+    json(envelope({ access_token: 'second-access', refresh_token: 'second-refresh' })),
+    json(envelope({ claimed_today: false })),
+    json(envelope({ status: { claimed_today: true }, amount: 50 })),
+  ]);
+  const result = await executeAdapter(configuredSite({ protocol: 'sub2api' }, 'https://keyruo.com'), account, mock.request);
+  assert.equal(result.status, 'success');
+  assert.deepEqual(result.credential, account);
+  assert.equal(mock.calls[2].url, 'https://keyruo.com/api/v1/auth/refresh');
+  assert.deepEqual(JSON.parse(String(mock.calls[2].init.body)), { refresh_token: 'first-refresh' });
+  assert.equal(new Headers(mock.calls[3].init.headers).get('authorization'), 'Bearer second-access');
+});
+
+test('Jarvis password login uses the Sub2API session for perks check-in and preserves the password', async () => {
+  const target = configuredSite({ protocol: 'jarvis' }, 'https://jarvisai.to');
+  const mock = mockRequests([
+    json(envelope({ access_token: 'jarvis-access', refresh_token: 'jarvis-refresh', user: { id: 3 } })),
+    json({ user: { banned: false }, checkin: { done: false } }),
+    json({ amount: 340, streak: 3 }),
+    json({ user: { banned: false }, checkin: { done: true } }),
+  ]);
+  const result = await executeAdapter(target, account, mock.request);
+  assert.equal(result.status, 'success');
+  assert.match(result.message, /340/);
+  assert.deepEqual(result.credential, account);
+  assert.deepEqual(mock.calls.map(({ url, init }) => [url, init.method]), [
+    ['https://jarvisai.to/api/v1/auth/login', 'POST'],
+    ['https://jarvisai.to/perks/api/status', 'GET'],
+    ['https://jarvisai.to/perks/api/checkin', 'POST'],
+    ['https://jarvisai.to/perks/api/status', 'GET'],
+  ]);
+  assert.ok(mock.calls.slice(1).every(({ init }) => new Headers(init.headers).get('authorization') === 'Bearer jarvis-access'));
+});
+
+test('New API password login uses the returned access token and user ID for balances and check-in', async () => {
+  const balanceSite = configuredSite({ protocol: 'newapi' });
+  const balance = mockRequests([
+    json({ success: true, data: { access_token: 'newapi-access', token_type: 'Bearer', user: { id: 42 } } }),
+    json({ success: true, data: { quota: 1250000 } }),
+    json({ success: true, data: { quota_per_unit: 500000, display_in_currency: true } }),
+  ]);
+  const result = await queryBalance(balanceSite, account, balance.request);
+  assert.equal(result.status, 'success');
+  assert.equal(result.value, 2.5);
+  assert.equal(result.currency, 'USD');
+  assert.deepEqual(result.credential, account);
+  assert.deepEqual(balance.calls.map(({ url, init }) => [url, init.method]), [
+    ['https://example.com/api/user/login', 'POST'],
+    ['https://example.com/api/user/self', 'GET'],
+    ['https://example.com/api/status', 'GET'],
+  ]);
+  assert.deepEqual(JSON.parse(String(balance.calls[0].init.body)), { username: account.username, password: account.password });
+  const headers = new Headers(balance.calls[1].init.headers);
+  assert.equal(headers.get('authorization'), 'Bearer newapi-access');
+  assert.equal(headers.get('new-api-user'), '42');
+
+  const checkinSite = configuredSite({ protocol: 'newapi' }, 'https://keyruo.com');
+  const checkin = mockRequests([
+    json({ success: true, data: { access_token: 'checkin-access', user: { id: 9 } } }),
+    json({ success: true, message: '签到成功' }),
+  ]);
+  const checkedIn = await executeAdapter(checkinSite, account, checkin.request);
+  assert.equal(checkedIn.status, 'success');
+  assert.deepEqual(checkedIn.credential, account);
+  assert.equal(checkin.calls[1].url, 'https://keyruo.com/api/user/checkin');
+  assert.equal(checkin.calls[1].init.method, 'POST');
+  assert.equal(new Headers(checkin.calls[1].init.headers).get('authorization'), 'Bearer checkin-access');
+  assert.equal(new Headers(checkin.calls[1].init.headers).get('new-api-user'), '9');
+});
+
+test('AgentRouter password login uses the returned session cookie for balance queries', async () => {
+  const target: SiteRow = { ...configuredSite({ protocol: 'newapi' }, 'https://agentrouter.org'), mode: 'account' };
+  const mock = mockRequests([
+    json({ success: true, data: { id: 42, username: 'account', checked_in: true } }, 200, { 'set-cookie': 'session=signed-session-value; Path=/; HttpOnly' }),
+    json({ success: true, data: { quota: 202690000 } }),
+    json({ success: true, data: { quota_per_unit: 500000, display_in_currency: true } }),
+  ]);
+  const result = await queryBalance(target, account, mock.request);
+  assert.equal(result.status, 'success');
+  assert.equal(result.value, 405.38);
+  assert.equal(result.currency, 'USD');
+  assert.deepEqual(result.credential, account);
+  assert.deepEqual(mock.calls.map(({ url, init }) => [url, init.method]), [
+    ['https://agentrouter.org/api/user/login?turnstile=', 'POST'],
+    ['https://agentrouter.org/api/user/self', 'GET'],
+    ['https://agentrouter.org/api/status', 'GET'],
+  ]);
+  assert.deepEqual(JSON.parse(String(mock.calls[0].init.body)), { username: account.username, password: account.password });
+  const headers = new Headers(mock.calls[1].init.headers);
+  assert.equal(headers.get('cookie'), 'session=signed-session-value');
+  assert.equal(headers.get('new-api-user'), '42');
+  assert.equal(headers.get('authorization'), null);
+});
+
+test('New API password login classifies bad credentials, verification and missing session responses', async () => {
+  const target = configuredSite({ protocol: 'newapi' });
+  const wrong = mockRequests([json({ success: false, message: '用户名或密码错误，或用户已被封禁' })]);
+  assert.equal((await queryBalance(target, account, wrong.request)).status, 'needs_auth');
+  assert.equal(wrong.calls.length, 1);
+  const captcha = mockRequests([json({ success: false, message: 'Turnstile token expired' })]);
+  assert.equal((await executeAdapter(target, account, captcha.request)).status, 'needs_action');
+  const twoFactor = mockRequests([json({ success: true, data: { requires_2fa: true, temp_token: 'private-temp-token' } })]);
+  const result = await executeAdapter(target, account, twoFactor.request);
+  assert.equal(result.status, 'needs_action');
+  assert.ok(!result.message.includes('private-temp-token'));
+  const noSession = mockRequests([json({ success: true, data: { id: 7, checked_in: true } })]);
+  assert.equal((await executeAdapter(target, account, noSession.request)).status, 'needs_action');
+});
+
+test('AgentRouter invalid password responses are classified as needs_auth', async () => {
+  const mock = mockRequests([json({ success: false, message: '用户名或密码错误，或用户已被封禁' })]);
+  const result = await executeAdapter(site('https://agentrouter.org'), account, mock.request);
+  assert.equal(result.status, 'needs_auth');
+  assert.ok(!result.message.includes('用户名'));
+});
+
 test('missing check-in paths report a protocol mismatch rather than an unrecognized response', async () => {
   for (const status of [404, 405]) {
     const mock = mockRequests([new Response('404 page not found', { status, headers: { 'content-type': 'text/plain' } })]);
@@ -139,15 +323,59 @@ test('balance refresh rotates credentials once and keeps authentication failures
   assert.equal((await queryBalance(site(), token, expired.request)).status, 'needs_auth');
 });
 
-test('New API balance preserves original quota units and requires explicit success', async () => {
+test('New API balances convert quotas to USD only when public metadata explicitly enables USD display', async () => {
   const target = configuredSite({ protocol: 'newapi' });
-  const mock = mockRequests([json({ success: true, data: { quota: 1250000 } })]);
+  const mock = mockRequests([
+    json({ success: true, data: { quota: 211286331 } }),
+    json({ success: true, data: { quota_per_unit: 500000, display_in_currency: true, usd_exchange_rate: 7.12 } }),
+  ]);
   const result = await queryBalance(target, { kind: 'cookie', value: 'session=balance', userId: '42' }, mock.request);
-  assert.deepEqual(result, { status: 'success', message: '可用额度已更新', value: 1250000, currency: 'quota' });
+  assert.deepEqual(result, { status: 'success', message: '可用额度已更新', value: 422.572662, currency: 'USD' });
   const headers = new Headers(mock.calls[0].init.headers);
   assert.equal(headers.get('Cookie'), 'session=balance');
   assert.equal(headers.get('New-Api-User'), '42');
   assert.equal(mock.calls[0].url, 'https://example.com/api/user/self');
+  assert.equal(mock.calls[1].url, 'https://example.com/api/status');
+  assert.equal(new Headers(mock.calls[1].init.headers).get('Cookie'), null);
+  assert.equal(new Headers(mock.calls[1].init.headers).get('Authorization'), null);
+  assert.equal(mock.calls[1].init.redirect, 'error');
+
+  for (const metadata of [
+    { quota_per_unit: 500000, display_in_currency: false },
+    { quota_per_unit: 500000, display_in_currency: true, quota_display_type: 'CNY' },
+    { quota_per_unit: 500000, display_in_currency: true, quota_display_type: 'CUSTOM' },
+    { quota_per_unit: 500000, display_in_currency: true, currency_code: 'CNY' },
+    { currency: { quotaDisplayType: 'CNY', quotaPerUnit: 500000 }, display_in_currency: true },
+    { quota_per_unit: 0, display_in_currency: true },
+    { quota_per_unit: 500000 },
+  ]) {
+    const fallback = mockRequests([
+      json({ success: true, data: { quota: 1250000 } }),
+      json({ success: true, data: metadata }),
+    ]);
+    const unchanged = await queryBalance(target, token, fallback.request);
+    assert.equal(unchanged.value, 1250000);
+    assert.equal(unchanged.currency, 'quota');
+  }
+
+  const modernUsd = mockRequests([
+    json({ success: true, data: { quota: 1250000 } }),
+    json({ success: true, data: { currency: { quotaDisplayType: 'USD', quotaPerUnit: 500000 } } }),
+  ]);
+  const converted = await queryBalance(target, token, modernUsd.request);
+  assert.equal(converted.value, 2.5);
+  assert.equal(converted.currency, 'USD');
+
+  for (const unavailableMetadata of [new Error('metadata unavailable'), json({ success: false }, 503)]) {
+    const fallback = mockRequests([
+      json({ success: true, data: { quota: 1250000 } }),
+      unavailableMetadata,
+    ]);
+    const unchanged = await queryBalance(target, token, fallback.request);
+    assert.equal(unchanged.value, 1250000);
+    assert.equal(unchanged.currency, 'quota');
+  }
+
   const wrong = mockRequests([json({ success: false, data: { quota: 0 } })]);
   assert.equal((await queryBalance(target, token, wrong.request)).status, 'failed');
 });

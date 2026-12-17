@@ -1,13 +1,14 @@
 import { Hono } from 'hono';
 import { z, ZodError } from 'zod';
 import { accountPasswordMatches, createUserSession, encryptCredential, getSessionUser, hashPassword, isConfigured, sessionCookie } from './security';
-import { readCheckinConfig, resolveSite, SiteValidationError } from './sites';
+import { readCheckinConfig, resolveSite, SiteValidationError, supportsPassword } from './sites';
 import { checkinConfigSchema } from '../shared/checkin';
 import { defaultSites } from '../shared/default-sites';
 import { getTokenExpiry } from '../shared/token';
 import { getDashboard, getSettings, getSite } from './store';
 import { runCheckins, runScheduled } from './runner';
 import { refreshBalances } from './balances';
+import { inspectUpstreamModels, ModelInspectionError } from './models';
 import type { Env, UserRow } from './types';
 
 const app = new Hono<{ Bindings: Env; Variables: { user: UserRow } }>();
@@ -51,6 +52,10 @@ const credentialSchema = z.object({
   username: z.string().trim().max(200).optional(),
   password: z.string().max(1000).optional(),
 }).strict();
+const modelInspectSchema = z.object({
+  baseUrl: z.string().trim().min(1).max(2048),
+  apiKey: z.string().min(1).max(4096).refine((value) => !/[\r\n\u0000]/.test(value)),
+}).strict();
 
 app.use('/api/*', async (context, next) => {
   context.header('Cache-Control', 'no-store');
@@ -78,6 +83,16 @@ app.get('/api/session', async (context) => {
   const configured = isConfigured(context.env);
   const user = configured ? await getSessionUser(context.env, context.req.raw) : null;
   return context.json({ configured, authenticated: Boolean(user), user: user ? publicUser(user) : null });
+});
+
+app.post('/api/models/inspect', async (context) => {
+  const { baseUrl, apiKey } = modelInspectSchema.parse(await context.req.json());
+  try {
+    return context.json({ models: await inspectUpstreamModels(baseUrl, apiKey) });
+  } catch (error) {
+    if (error instanceof ModelInspectionError) return context.json({ error: error.message }, error.status as 400 | 502);
+    return context.json({ error: '模型检测暂时失败，请稍后重试。' }, 502);
+  }
 });
 
 app.post('/api/session', async (context) => {
@@ -222,18 +237,21 @@ app.put('/api/sites/:id/credentials', async (context) => {
   const body = credentialSchema.parse(await context.req.json());
   const checkinConfig = readCheckinConfig(site.checkin_config);
   const bearerRequired = site.adapter === 'sub2api' || ['sub2api', 'omniai', 'casa', 'jarvis'].includes(checkinConfig?.protocol ?? '');
-  if (bearerRequired && (body.kind !== 'bearer' || !body.value)) return context.json({ error: '此网站需要管理后台的 Bearer 登录令牌' }, 400);
+  const passwordAllowed = supportsPassword(site);
+  if (bearerRequired && body.kind !== 'bearer' && body.kind !== 'password') return context.json({ error: '此网站需要 Bearer 登录令牌或账号密码' }, 400);
   if (site.adapter === 'agentrouter' && body.kind !== 'password') return context.json({ error: '此网站需要使用账号和密码重新登录' }, 400);
-  if (body.kind === 'password' && (!body.username || !body.password || site.adapter !== 'agentrouter')) return context.json({ error: '请完整填写 AgentRouter 的账号和密码' }, 400);
-  if (body.kind !== 'password' && !body.value) return context.json({ error: '请输入登录凭证' }, 400);
+  if (body.kind === 'password' && (!body.username || !body.password || !passwordAllowed)) return context.json({ error: '请完整填写支持站点的账号和密码' }, 400);
+  if (body.kind === 'bearer' && !body.value) return context.json({ error: '请输入登录令牌' }, 400);
+  if (body.kind === 'cookie' && !body.value) return context.json({ error: '请输入登录凭证' }, 400);
   if (/[\r\n]/.test(body.value)) return context.json({ error: '凭证不能含有换行' }, 400);
   body.value = body.kind === 'bearer' ? body.value.replace(/^Bearer(?:\s+|$)/i, '').trim() : body.value;
   if (body.kind !== 'password' && !body.value) return context.json({ error: '请输入登录凭证' }, 400);
   if (body.userId && !/^\d+$/.test(body.userId)) return context.json({ error: '用户 ID 需要填写数字' }, 400);
-  if (body.refreshToken && !bearerRequired) return context.json({ error: '当前签到类型不支持刷新令牌' }, 400);
+  if (body.refreshToken && (!bearerRequired || body.kind !== 'bearer')) return context.json({ error: '当前授权方式不支持刷新令牌' }, 400);
   const encrypted = await encryptCredential(body, site.id, context.env.ENCRYPTION_KEY);
+  const expiresAt = body.kind === 'password' ? null : getTokenExpiry(body.value);
   const updated = await context.env.DB.prepare('UPDATE sites SET credential = ?, credential_kind = ?, credential_expires_at = ?, has_refresh_token = ?, user_id = ? WHERE id = ? AND owner_id = ? AND url = ? AND adapter = ? AND mode = ? AND checkin_config IS ?')
-    .bind(encrypted, body.kind, getTokenExpiry(body.value), Number(Boolean(body.refreshToken)), body.userId || null, site.id, ownerId, site.url, site.adapter, site.mode, site.checkin_config ?? null).run();
+    .bind(encrypted, body.kind, expiresAt, Number(Boolean(body.refreshToken)), body.userId || null, site.id, ownerId, site.url, site.adapter, site.mode, site.checkin_config ?? null).run();
   if (!updated.meta.changes) return context.json({ error: '网站配置刚刚发生变化，请刷新后重新保存凭据' }, 409);
   await context.env.DB.prepare('DELETE FROM site_balances WHERE site_id = ? AND owner_id = ?').bind(site.id, ownerId).run();
   return context.json({ saved: true });
@@ -285,6 +303,7 @@ app.put('/api/settings', async (context) => {
 
 app.notFound((context) => context.json({ error: '接口不存在' }, 404));
 app.onError((error, context) => {
+  if (error instanceof ModelInspectionError) return context.json({ error: error.message }, error.status as 400 | 502);
   if (error instanceof SiteValidationError) return context.json({ error: error.message }, 400);
   if (error instanceof ZodError) return context.json({ error: '输入格式无效，请检查填写内容' }, 400);
   if (error instanceof SyntaxError || error instanceof TypeError) return context.json({ error: '请求格式无效，请检查填写内容' }, 400);

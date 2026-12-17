@@ -23,6 +23,7 @@ import type { FormEvent, MouseEvent, ReactNode } from 'react'
 import { checkinConfigSchema, validatePublicSiteUrl } from '../shared/checkin'
 import type { CheckinConfig, CheckinProtocol } from '../shared/checkin'
 import type { Run, Site, SiteInput, SiteMode } from './types'
+import { needsSiteAttention, supportsPasswordLogin } from './site-state'
 
 const protocolLabels: Record<CheckinProtocol, string> = {
   sub2api: 'Sub2API',
@@ -45,14 +46,15 @@ export function isCheckinSite(site: Site) {
   return site.mode === 'checkin' || site.mode === 'login'
 }
 
-function formatBalance(value: number, currency: 'USD' | 'quota') {
-  if (currency === 'quota') return `${new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)} 额度`
+function formatBalanceValue(value: number, currency: 'USD' | 'quota') {
+  if (currency === 'quota') return new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
 }
 
 const statusDetails: Record<string, { label: string; tone: string; icon: typeof CircleDashed }> = {
   idle: { label: '今日未运行', tone: 'neutral', icon: CircleDashed },
   running: { label: '正在运行', tone: 'running', icon: LoaderCircle },
+  queued: { label: '等待执行', tone: 'queued', icon: Clock3 },
   success: { label: '签到成功', tone: 'success', icon: CircleCheck },
   already: { label: '今日已完成', tone: 'success', icon: Check },
   failed: { label: '运行失败', tone: 'danger', icon: CircleX },
@@ -120,6 +122,7 @@ export function SiteCard({
   site,
   busy,
   running,
+  queued = false,
   refreshingBalance,
   onCheckin,
   onRefreshBalance,
@@ -131,6 +134,7 @@ export function SiteCard({
   site: Site
   busy: boolean
   running: boolean
+  queued?: boolean
   refreshingBalance: boolean
   onCheckin: (site: Site) => void
   onRefreshBalance: (site: Site) => void
@@ -144,13 +148,29 @@ export function SiteCard({
   const modeLabel = site.mode === 'login' ? '登录奖励' : site.mode === 'checkin' ? '每日签到' : site.mode === 'account' ? '仅查询余额' : '仅收藏'
   const currentStatus = site.todayStatus ?? (site.status === 'running' ? 'running' : 'idle')
   const isRunning = running || site.status === 'running'
+  const attention = needsSiteAttention(site)
+  const isDone = currentStatus === 'success' || currentStatus === 'already'
   const balance = site.balance
   const hasBalance = balance?.status === 'success' && typeof balance.value === 'number' && Number.isFinite(balance.value) && balance.currency
   const expiresAt = site.credentialExpiresAt ? Date.parse(site.credentialExpiresAt) : null
   const credentialExpired = expiresAt !== null && expiresAt <= Date.now()
+  const cardStateClass = !site.enabled ? 'site-card--disabled' : attention ? 'site-card--attention' : queued ? 'site-card--queued' : isDone ? 'site-card--done' : ''
+  const balanceIsQuota = balance?.currency === 'quota'
+  const balanceTitle = balanceIsQuota ? '原始额度' : '可用余额'
+  const balanceState = refreshingBalance
+    ? { label: '正在查询', tone: 'running' }
+    : !balance
+      ? { label: '尚未查询', tone: 'neutral' }
+      : hasBalance
+        ? { label: '最近查询成功', tone: 'success' }
+        : balance.status === 'needs_auth'
+          ? { label: '需要更新凭据', tone: 'warning' }
+          : balance.status === 'needs_action'
+            ? { label: '需要手动处理', tone: 'warning' }
+            : { label: '最近查询失败', tone: 'danger' }
 
   return (
-    <article className={`site-card ${site.enabled ? '' : 'site-disabled'}`}>
+    <article className={'site-card ' + cardStateClass} data-mode={site.mode} aria-label={site.name}>
       <div className="site-card-top">
         <div className="site-identity">
           <span className="site-mark" aria-hidden="true">{site.name.trim().slice(0, 1).toUpperCase() || <Globe2 size={21} />}</span>
@@ -176,82 +196,98 @@ export function SiteCard({
         </button>
       </div>
 
-      <a className="site-url" href={site.url} target="_blank" rel="noopener noreferrer" aria-label={`在新标签页打开${site.name}`}>
-        {site.url.replace(/^https?:\/\//, '').replace(/\/$/, '')}
+      <a className={`site-url ${site.credentialConfigured ? 'site-url-credentialed' : ''}`} href={site.url} target="_blank" rel="noopener noreferrer" aria-label={`在新标签页打开${site.name}`}>
+        {site.credentialConfigured ? <><span>打开网站</span><span className="site-url-host">{site.url.replace(/^https?:\/\//, '').replace(/\/$/, '')}</span></> : site.url.replace(/^https?:\/\//, '').replace(/\/$/, '')}
         <ExternalLink size={13} aria-hidden="true" />
       </a>
 
       <div className="site-status-row">
-        {site.mode === 'bookmark' ? <span className="status-pill status-neutral"><Globe2 size={12} /> 网站书签</span> : site.mode === 'account' ? <span className="status-pill status-neutral"><Wallet size={12} /> 余额账户</span> : <StatusPill status={isRunning ? 'running' : currentStatus} />}
+        {site.mode === 'bookmark' ? <span className="status-pill status-neutral"><Globe2 size={12} /> 网站书签</span> : site.mode === 'account' ? <span className="status-pill status-neutral"><Wallet size={12} /> 余额账户</span> : <StatusPill status={isRunning ? 'running' : queued ? 'queued' : currentStatus} />}
         {site.mode !== 'bookmark' && (
           <span className={`credential-state ${site.credentialConfigured ? 'credential-ready' : 'credential-missing'}`}>
             <Icon size={13} aria-hidden="true" />
-            {site.credentialConfigured ? (site.credentialKind === 'cookie' ? 'Cookie 已保存' : site.credentialKind === 'password' ? '账户已保存' : '凭据已保存') : '未配置凭据'}
+            {site.credentialConfigured ? (site.credentialKind === 'cookie' ? 'Cookie 已保存' : site.credentialKind === 'password' ? '账号密码已保存' : '凭据已保存') : '未配置凭据'}
           </span>
         )}
       </div>
 
-      <div className="site-message" aria-live="polite">
+      <div className="site-message">
         {site.mode === 'bookmark'
-          ? '打开站点以继续浏览。'
-          : site.mode === 'account' ? '查询此网站账号的可用余额。'
+          ? '快捷入口，不参与每日签到。'
+          : site.mode === 'account' ? (site.credentialKind === 'password' ? '查询此账户的可用余额，执行前自动登录。' : '查询此账户的可用余额。')
           : site.lastMessage
             ? `${!site.todayStatus && site.lastRunAt ? `上次运行 ${formatDate(site.lastRunAt)} · ` : ''}${site.lastMessage}`
-            : site.lastRunAt ? `最近运行于 ${formatDate(site.lastRunAt)}` : '尚无运行记录，配置凭据后即可开始。'}
+            : site.lastRunAt ? `最近运行于 ${formatDate(site.lastRunAt)}` : site.credentialConfigured ? (site.credentialKind === 'password' ? '账号密码已保存，执行时自动登录。' : '尚未运行，现在即可开始。') : '配置凭据后即可开始每日签到。'}
       </div>
 
       {site.balanceSupported && site.mode !== 'bookmark' && (
-        <div className="site-balance" aria-live="polite">
+        <div className="site-card-balance">
           <div className="site-balance-heading">
-            <span>可用余额</span>
+            <span>{balanceTitle}</span>
+            <span className={'balance-state balance-state-' + balanceState.tone}>{balanceState.label}</span>
             {site.mode !== 'account' && (
               <button type="button" className="icon-button balance-refresh" onClick={() => onRefreshBalance(site)} disabled={busy || !site.enabled || !site.credentialConfigured} aria-label={`刷新${site.name}余额`} title={!site.credentialConfigured ? '请先配置凭据' : '刷新余额'}>
-                <RefreshCw size={14} className={refreshingBalance ? 'spin' : undefined} />
+                <RefreshCw size={16} className={refreshingBalance ? 'spin' : undefined} />
               </button>
             )}
           </div>
-          <strong className={hasBalance ? 'balance-value' : 'balance-placeholder'}>{hasBalance ? formatBalance(balance.value!, balance.currency!) : '—'}</strong>
+          <strong className={hasBalance ? 'balance-value' : 'balance-placeholder'}>
+            {hasBalance ? (
+              <>
+                <span className="balance-number">{formatBalanceValue(balance.value!, balance.currency!)}</span>
+                {balanceIsQuota && <span className="balance-unit">额度</span>}
+              </>
+            ) : '—'}
+          </strong>
           <p className={balance && balance.status !== 'success' ? 'balance-detail balance-error' : 'balance-detail'}>
             {refreshingBalance ? '正在查询余额…' : balance ? (hasBalance ? `更新于 ${formatDate(balance.checkedAt)}` : balance.message) : site.credentialConfigured ? '点击刷新获取当前余额' : '配置凭据后可查询余额'}
           </p>
+          {balanceIsQuota && <span className="balance-unit-note">单位按站点原始额度显示</span>}
           {balance && !hasBalance && !refreshingBalance && <span className="balance-checked">查询于 {formatDate(balance.checkedAt)}</span>}
         </div>
       )}
-      {site.credentialConfigured && site.credentialExpiresAt && (
+      {site.credentialConfigured && site.credentialKind !== 'password' && site.credentialExpiresAt && (
         <p className={`credential-expiry ${credentialExpired ? 'credential-expired' : ''}`}>
           <Clock3 size={12} />{credentialExpired ? site.hasRefreshToken ? '令牌已过期，将尝试自动续期' : '令牌已过期，请更新 auth_token' : `令牌有效期至 ${formatDate(site.credentialExpiresAt)}`}
         </p>
       )}
 
       <div className="site-card-actions">
-        {isCheckinSite(site) && (
-          <button
-            type="button"
-            className="button button-primary button-small"
-            onClick={() => onCheckin(site)}
-            disabled={busy || isRunning || !site.enabled}
-            title={!site.enabled ? '先启用此站点' : undefined}
-          >
-            {isRunning ? <LoaderCircle className="spin" size={15} /> : <Play size={14} fill="currentColor" />}
-            {isRunning ? '运行中' : site.mode === 'login' ? '领取奖励' : '立即签到'}
+        {isCheckinSite(site) && !site.credentialConfigured && (
+          <button type="button" className="button button-primary button-small site-card-primary" onClick={() => onCredentials(site)} disabled={busy}>
+            <KeyRound size={15} />配置凭据
           </button>
         )}
-        {site.mode === 'account' && (
-          <button type="button" className="button button-primary button-small" onClick={() => onRefreshBalance(site)} disabled={busy || !site.enabled || !site.credentialConfigured}>
+        {isCheckinSite(site) && site.credentialConfigured && (
+          <button
+            type="button"
+            className="button button-primary button-small site-card-primary"
+            onClick={() => onCheckin(site)}
+            disabled={busy || isRunning || queued || !site.enabled}
+            title={!site.enabled ? '先启用此站点' : undefined}
+          >
+            {isRunning ? <LoaderCircle className="spin" size={15} /> : queued ? <Clock3 size={15} /> : isDone ? <Check size={15} /> : <Play size={14} fill="currentColor" />}
+            {isRunning ? '运行中' : queued ? '等待结果' : isDone ? '今日已完成' : site.mode === 'login' ? '领取奖励' : '立即签到'}
+          </button>
+        )}
+        {site.mode === 'account' && !site.credentialConfigured && (
+          <button type="button" className="button button-primary button-small site-card-primary" onClick={() => onCredentials(site)} disabled={busy}>
+            <KeyRound size={15} />配置凭据
+          </button>
+        )}
+        {site.mode === 'account' && site.credentialConfigured && (
+          <button type="button" className="button button-primary button-small site-card-primary" onClick={() => onRefreshBalance(site)} disabled={busy || !site.enabled || !site.credentialConfigured}>
             <RefreshCw size={14} className={refreshingBalance ? 'spin' : undefined} />{refreshingBalance ? '查询中' : '刷新余额'}
           </button>
         )}
         {site.mode === 'bookmark' ? (
-          <a className="button button-outline button-small bookmark-open" href={site.url} target="_blank" rel="noopener noreferrer">打开网站 <ArrowUpRight size={14} /></a>
-        ) : (
+          <a className="button button-primary button-small site-card-primary bookmark-open" href={site.url} target="_blank" rel="noopener noreferrer">打开网站 <ArrowUpRight size={14} /></a>
+        ) : site.credentialConfigured ? (
           <button type="button" className="button button-outline button-small" onClick={() => onCredentials(site)} disabled={busy}>
             <Icon size={14} />
-            {site.credentialConfigured ? '凭据' : '配置凭据'}
+            更新凭据
           </button>
-        )}
-        <a className="icon-button site-open-icon" href={site.url} target="_blank" rel="noopener noreferrer" aria-label={`打开${site.name}`}>
-          <ArrowUpRight size={17} />
-        </a>
+        ) : null}
       </div>
 
       <div className="site-card-footer">
@@ -461,8 +497,10 @@ export function CredentialsModal({
   onClear: () => Promise<void>
 }) {
   const isAgentRouter = site.adapter === 'agentrouter'
+  const passwordAuthentication = supportsPasswordLogin(site)
   const flexibleAuthentication = site.checkinConfig?.protocol === 'newapi' || site.checkinConfig?.protocol === 'custom'
-  const [kind, setKind] = useState<'bearer' | 'cookie'>(flexibleAuthentication && site.credentialKind === 'cookie' ? 'cookie' : 'bearer')
+  const showKindSelector = flexibleAuthentication || (passwordAuthentication && !isAgentRouter)
+  const [kind, setKind] = useState<'bearer' | 'cookie' | 'password'>(passwordAuthentication ? 'password' : flexibleAuthentication && site.credentialKind === 'cookie' ? 'cookie' : 'bearer')
   const [value, setValue] = useState('')
   const [refreshToken, setRefreshToken] = useState('')
   const [userId, setUserId] = useState(site.userId ?? '')
@@ -483,11 +521,11 @@ export function CredentialsModal({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError('')
-    if (isAgentRouter && (!username.trim() || !password)) {
-      setError('请同时填写账户名称和密码。')
+    if (kind === 'password' && (!username.trim() || !password)) {
+      setError('请同时填写登录邮箱或账号和密码。')
       return
     }
-    if (!isAgentRouter && !value.trim()) {
+    if (kind !== 'password' && !value.trim()) {
       setError(kind === 'cookie' ? '请输入登录 Cookie。' : '请输入访问令牌。')
       return
     }
@@ -496,7 +534,7 @@ export function CredentialsModal({
       return
     }
     try {
-      await onSave(isAgentRouter ? {
+      await onSave(kind === 'password' ? {
         kind: 'password',
         username: username.trim(),
         password,
@@ -524,36 +562,37 @@ export function CredentialsModal({
         </button>
       </div>
       <div className="security-note"><KeyRound size={15} /> 凭据加密保存在服务端，保存后不会再次显示。</div>
-      {isAgentRouter && (
+      {passwordAuthentication && (
         <div className="agentrouter-note" role="note">
           <CircleAlert size={16} />
-          <span>使用账户密码重新登录后，奖励需站点返回确认。OAuth 账户或验证码等交互式登录请打开网站完成。</span>
+          <span>{isAgentRouter ? '使用账户密码重新登录后，奖励需站点返回确认。OAuth 账户或验证码等交互式登录请打开网站完成。' : '账号密码会加密保存，每次签到或查询余额前自动登录。若站点要求验证码或双重验证（如 Turnstile、TOTP），自动登录会提示需要手动处理，可在原站完成验证或改用登录令牌。'}</span>
         </div>
       )}
       <form className="modal-form" onSubmit={submit}>
-        {isAgentRouter ? (
+        {showKindSelector && (
           <>
-            <label className="field-label" htmlFor="credential-username">账户名称</label>
-            <input id="credential-username" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" placeholder={`用于登录 ${site.name} 的账户名称`} autoFocus />
+            <label className="field-label" htmlFor="credential-kind">授权方式</label>
+            <select id="credential-kind" value={kind} onChange={(event) => {
+              setKind(event.target.value as 'bearer' | 'cookie' | 'password')
+              setValue('')
+            }}>
+              {passwordAuthentication && <option value="password">账号密码登录</option>}
+              <option value="bearer">Bearer 登录令牌</option>
+              {flexibleAuthentication && <option value="cookie">登录 Cookie</option>}
+            </select>
+          </>
+        )}
+        {passwordAuthentication && kind === 'password' ? (
+          <>
+            <label className="field-label" htmlFor="credential-username">登录邮箱或账号</label>
+            <input id="credential-username" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" placeholder={`用于登录 ${site.name} 的邮箱或账号`} autoFocus />
             <label className="field-label" htmlFor="credential-password">账户密码</label>
-            <input id="credential-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" placeholder="输入账户密码" />
-            <p className="field-help">账户信息用于签到时重新登录。若你通过第三方 OAuth 登录，请打开站点完成登录奖励。</p>
+            <input id="credential-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" placeholder="输入账户密码" />
+            <p className="field-help">{isAgentRouter ? '账户信息用于签到时重新登录。若你通过第三方 OAuth 登录，请打开站点完成登录奖励。' : '系统会在每次操作前用此账号重新登录，不再依赖你手动维护 auth_token。若站点启用验证码或双重验证，请打开原站处理，或改用登录令牌。'}</p>
             <a className="credential-open-link" href={site.url} target="_blank" rel="noopener noreferrer">打开 {site.name} <ArrowUpRight size={13} /></a>
           </>
         ) : (
           <>
-            {flexibleAuthentication && (
-              <>
-                <label className="field-label" htmlFor="credential-kind">授权方式</label>
-                <select id="credential-kind" value={kind} onChange={(event) => {
-                  setKind(event.target.value as 'bearer' | 'cookie')
-                  setValue('')
-                }}>
-                  <option value="bearer">Bearer 登录令牌</option>
-                  <option value="cookie">登录 Cookie</option>
-                </select>
-              </>
-            )}
             <label className="field-label" htmlFor="credential-value">{kind === 'cookie' ? '登录 Cookie' : '访问令牌'}</label>
             <textarea
               id="credential-value"

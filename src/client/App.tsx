@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CircleHelp,
   Clock3,
+  Cpu,
   ExternalLink,
   KeyRound,
   LayoutDashboard,
@@ -17,6 +18,7 @@ import {
   Plus,
   Play,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
   Sparkles,
@@ -25,6 +27,9 @@ import {
 } from 'lucide-react'
 import { ApiError, api } from './api'
 import { AccountModal, UserManagement } from './accounts'
+import { HistoryPanel } from './HistoryPanel'
+import { ModelCheckModal } from './ModelCheckModal'
+import { isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresPasswordLogin } from './site-state'
 import {
   ConfirmModal,
   CredentialsModal,
@@ -33,17 +38,20 @@ import {
   RunRow,
   SiteCard,
   SiteEditorModal,
+  StatusPill,
   siteProtocolLabel,
   isCheckinSite,
 } from './components'
 import type { CheckinResult, Dashboard, Session, Site, SiteInput } from './types'
 
 type Section = 'overview' | 'history' | 'automation' | 'users'
-type SiteFilter = 'all' | 'checkin' | 'account' | 'bookmark'
+type SiteFilter = 'all' | 'checkin' | 'account' | 'bookmark' | 'attention' | 'completed'
+type BatchRun = { siteIds: string[]; results: CheckinResult[] | null }
 type DialogState =
   | { type: 'site'; site: Site | null }
   | { type: 'credentials'; site: Site }
   | { type: 'delete'; site: Site }
+  | { type: 'model-check' }
   | { type: 'account' }
   | null
 
@@ -57,6 +65,8 @@ const navItems: { id: Section; label: string; icon: typeof LayoutDashboard }[] =
 const filterItems: { id: SiteFilter; label: string }[] = [
   { id: 'all', label: '全部网站' },
   { id: 'checkin', label: '签到站点' },
+  { id: 'attention', label: '需处理' },
+  { id: 'completed', label: '已完成' },
   { id: 'account', label: '余额账户' },
   { id: 'bookmark', label: '书签' },
 ]
@@ -189,22 +199,25 @@ function MetricCard({
   detail,
   icon: Icon,
   tone,
+  onClick,
 }: {
   label: string
   value: number
   detail: string
   icon: typeof Activity
   tone: string
+  onClick: () => void
 }) {
   return (
-    <div className="metric-card">
+    <button type="button" className={`metric-card metric-card--${tone}`} onClick={onClick}>
       <span className={`metric-icon metric-${tone}`}><Icon size={18} /></span>
-      <div className="metric-copy">
+      <span className="metric-copy">
         <span>{label}</span>
         <strong>{value}</strong>
         <small>{detail}</small>
-      </div>
-    </div>
+      </span>
+      <ChevronRight size={16} className="metric-arrow" aria-hidden="true" />
+    </button>
   )
 }
 
@@ -217,6 +230,10 @@ function App() {
   const [section, setSection] = useState<Section>('overview')
   const [filter, setFilter] = useState<SiteFilter>('all')
   const [search, setSearch] = useState('')
+  const [siteSort, setSiteSort] = useState('default')
+  const [batchRun, setBatchRun] = useState<BatchRun | null>(null)
+  const [batchPanelOpen, setBatchPanelOpen] = useState(false)
+  const [syncFailed, setSyncFailed] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [appError, setAppError] = useState('')
   const [notice, setNotice] = useState('')
@@ -237,6 +254,10 @@ function App() {
     setSection('overview')
     setFilter('all')
     setSearch('')
+    setSiteSort('default')
+    setBatchRun(null)
+    setBatchPanelOpen(false)
+    setSyncFailed(false)
     setNotice('')
     setNoticeTone('success')
     setAppError('')
@@ -268,14 +289,19 @@ function App() {
         return false
       }
       setDashboard(next)
+      setBatchRun((current) => current?.results?.some((result) => result.status === 'running')
+        ? { ...current, results: reconcileRunningBatchResults(current.results, next.sites) }
+        : current)
+      setSyncFailed(false)
       if (!quiet) setAppError('')
       return next
     } catch (error) {
       if (generation !== workspaceGeneration.current) return false
       if (isUnauthorized(error)) {
         expireSession()
-      } else if (!quiet) {
-        setAppError(errorMessage(error))
+      } else {
+        setSyncFailed(true)
+        if (!quiet) setAppError(errorMessage(error))
       }
       return false
     } finally {
@@ -334,9 +360,14 @@ function App() {
     const hasRunningSite = dashboard?.sites.some((site) => site.status === 'running') ?? false
     const interval = hasRunningSite || busyAction?.startsWith('checkin') ? 2000 : 30000
     const timer = window.setInterval(() => {
-      void refreshDashboard(true)
+      if (document.visibilityState === 'visible') void refreshDashboard(true)
     }, interval)
-    return () => window.clearInterval(timer)
+    const onVisible = () => { if (document.visibilityState === 'visible') void refreshDashboard(true) }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [session?.authenticated, dashboard?.sites, busyAction, refreshDashboard])
 
   useEffect(() => {
@@ -353,25 +384,42 @@ function App() {
         || (filter === 'checkin' && isCheckinSite(site))
         || (filter === 'account' && site.mode === 'account')
         || (filter === 'bookmark' && site.mode === 'bookmark')
+        || (filter === 'attention' && needsSiteAttention(site))
+        || (filter === 'completed' && site.enabled && isSiteComplete(site))
       const matchesSearch = !normalizedSearch
         || site.name.toLocaleLowerCase().includes(normalizedSearch)
         || site.url.toLocaleLowerCase().includes(normalizedSearch)
       return matchesFilter && matchesSearch
+    }).sort((left, right) => {
+      if (siteSort === 'name') return left.name.localeCompare(right.name, 'zh-CN')
+      if (siteSort === 'attention') return Number(needsSiteAttention(right)) - Number(needsSiteAttention(left)) || Number(right.enabled) - Number(left.enabled)
+      return 0
     })
-  }, [sites, filter, search])
+  }, [sites, filter, search, siteSort])
 
-  const completedToday = sites.filter((site) => isCheckinSite(site) && (site.todayStatus === 'success' || site.todayStatus === 'already')).length
-  const needsAttention = sites.filter((site) => site.enabled && site.mode !== 'bookmark'
-    && (!site.credentialConfigured || (site.adapter === 'agentrouter' && site.credentialKind !== 'password')
-      || (site.credentialExpiresAt && Date.parse(site.credentialExpiresAt) <= Date.now() && !site.hasRefreshToken)
-      || (site.balance && site.balance.status !== 'success')
-      || (isCheckinSite(site) && ['failed', 'needs_auth', 'needs_action'].includes(site.todayStatus ?? '')))).length
+  const completedToday = sites.filter((site) => site.enabled && isSiteComplete(site)).length
+  const needsAttention = sites.filter((site) => needsSiteAttention(site)).length
   const automaticCount = sites.filter((site) => site.enabled && site.autoEnabled && site.credentialConfigured && isCheckinSite(site)
-    && (site.adapter !== 'agentrouter' || site.credentialKind === 'password')).length
+    && (!requiresPasswordLogin(site) || site.credentialKind === 'password')).length
   const enabledCheckinCount = sites.filter((site) => site.enabled && isCheckinSite(site)).length
   const canRefreshBalances = sites.some((site) => site.enabled && site.balanceSupported && site.credentialConfigured)
   const runs = dashboard?.runs ?? []
   const actionBusy = busyAction !== null
+  const readySites = sites.filter((site) => site.enabled && isCheckinSite(site) && site.credentialConfigured && site.status !== 'running'
+    && (!requiresPasswordLogin(site) || site.credentialKind === 'password'))
+  const pendingSites = readySites.filter((site) => !isSiteComplete(site))
+  const retryableSites = readySites.filter((site) => site.todayStatus === 'failed')
+  const batchResults = batchRun?.results ?? []
+  const settledBatchIds = new Set(batchResults.filter((result) => result.status !== 'running').map((result) => result.siteId))
+  const completePercent = enabledCheckinCount ? Math.round(completedToday / enabledCheckinCount * 100) : 0
+  const siteCounts: Record<SiteFilter, number> = {
+    all: sites.length,
+    checkin: sites.filter(isCheckinSite).length,
+    account: sites.filter((site) => site.mode === 'account').length,
+    bookmark: sites.filter((site) => site.mode === 'bookmark').length,
+    attention: needsAttention,
+    completed: completedToday,
+  }
 
   const handleError = useCallback((error: unknown) => {
     if (isUnauthorized(error)) {
@@ -471,22 +519,26 @@ function App() {
     }
   }
 
-  async function runCheckin(site?: Site) {
+  async function runCheckin(site?: Site, retryOnly = false) {
     if (actionBusy || checkinRef.current) return
+    const targets = site ? [site] : retryOnly ? retryableSites : pendingSites
+    if (!targets.length) return
     const generation = workspaceGeneration.current
     checkinRef.current = true
+    setBatchRun({ siteIds: targets.map((target) => target.id), results: null })
+    setBatchPanelOpen(true)
     setBusyAction(site ? `checkin:${site.id}` : 'checkin:all')
     setAppError('')
     try {
-      const response = await api.checkin(site ? [site.id] : undefined)
+      const response = await api.checkin(targets.map((target) => target.id))
       if (generation !== workspaceGeneration.current) return
-      const messages = response.results.map((result: CheckinResult) => {
-        const resultSite = sites.find((item) => item.id === result.siteId)
-        return `${resultSite?.name ?? '站点'}：${result.message}`
-      }).filter(Boolean)
-      const noticeMessage = [...messages, ...(response.note ? [response.note] : [])].join('　') || '运行请求已处理，状态正在更新。'
-      const allCompleted = response.results.length > 0 && response.results.every((result) => result.status === 'success' || result.status === 'already')
-      showNotice(noticeMessage, allCompleted ? 'success' : 'attention')
+      const results = targets.map((target) => response.results.find((result) => result.siteId === target.id) ?? {
+        siteId: target.id, status: 'needs_action', message: '网站配置可能已变化，未返回运行结果，请刷新后核实。',
+      })
+      setBatchRun((current) => current ? { ...current, results } : current)
+      const completed = results.filter((result) => ['success', 'already'].includes(result.status)).length
+      const attention = results.length - completed
+      showNotice('已完成 ' + completed + ' 个站点' + (attention ? '，' + attention + ' 个需处理，可展开查看结果。' : '。'), attention ? 'attention' : 'success')
       await refreshDashboard(true)
     } catch (error) {
       if (generation === workspaceGeneration.current) handleError(error)
@@ -507,8 +559,11 @@ function App() {
       const response = await api.refreshBalances(site ? [site.id] : undefined)
       if (generation !== workspaceGeneration.current) return
       const successful = response.results.filter((result) => result.status === 'success').length
-      const details = response.results.filter((result) => result.status !== 'success').map((result) => `${sites.find((item) => item.id === result.siteId)?.name ?? '站点'}：${result.message}`)
-      showNotice(response.results.length ? [`已更新 ${successful} 个站点的余额。`, ...details].join('　') : '暂无已配置凭据且支持余额查询的站点。', details.length || !response.results.length ? 'attention' : 'success')
+      const attention = response.results.length - successful
+      const message = response.results.length
+        ? '已更新 ' + successful + ' 个站点的余额。' + (attention ? attention + ' 个站点需处理，请查看卡片提示。' : '')
+        : '暂无已配置凭据且支持余额查询的站点。'
+      showNotice(message, attention || !response.results.length ? 'attention' : 'success')
       await refreshDashboard(true)
     } catch (error) {
       if (generation === workspaceGeneration.current) handleError(error)
@@ -654,64 +709,139 @@ function App() {
 
   function renderOverview() {
     const settings = dashboard!.settings
+    const waitingToday = Math.max(0, enabledCheckinCount - completedToday)
+    const blockedToday = Math.max(0, waitingToday - pendingSites.length)
+    const dailySummary = enabledCheckinCount === 0
+      ? '添加常用站点并配置凭据，即可在这里查看每日签到进度。'
+      : waitingToday === 0
+        ? '所有已启用的签到站点均已完成，今天可以收工了。'
+        : pendingSites.length > 0
+          ? '已就绪 ' + pendingSites.length + ' 个站点可立即运行' + (blockedToday > 0 ? '，另有 ' + blockedToday + ' 个站点需先处理凭据' : '') + '。'
+          : '剩余站点暂未就绪，先处理凭据或运行提示后再继续签到。'
+    const dailyButtonLabel = busyAction?.startsWith('checkin')
+      ? '正在签到…'
+      : enabledCheckinCount === 0
+        ? '一键签到'
+        : waitingToday === 0
+          ? '今日已完成'
+          : pendingSites.length > 0
+            ? '一键签到 · ' + pendingSites.length
+            : '暂无可运行站点'
     return (
       <>
-        <div className="metrics-grid">
-          <MetricCard label="已添加网站" value={sites.length} detail={`${sites.filter((site) => site.mode === 'bookmark').length} 个书签`} icon={LayoutDashboard} tone="blue" />
-          <MetricCard label="今日已完成" value={completedToday} detail="签到成功或已完成" icon={CheckCheck} tone="green" />
-          <MetricCard label="需要关注" value={needsAttention} detail="检查凭据与运行结果" icon={AlertTriangle} tone="amber" />
-          <MetricCard label="自动任务" value={automaticCount} detail="已选择自动运行的站点" icon={CalendarClock} tone="violet" />
+        <div className="overview-command">
+          <section className="daily-panel" aria-label="今日签到进度">
+            <div className="daily-panel-copy">
+              <div className="daily-panel-meta">
+                <span className="daily-panel-icon"><CheckCheck size={18} /></span>
+                <span className="daily-date">{formatDateLong(new Date().toISOString())}</span>
+                <span className={`daily-schedule ${settings.autoEnabled ? 'daily-schedule-on' : ''}`}>
+                  <span aria-hidden="true" />
+                  {settings.autoEnabled ? '每天 ' + String(settings.dailyHour).padStart(2, '0') + ':00 自动运行' : '自动调度已暂停'}
+                </span>
+              </div>
+              <h2 className="daily-title">{enabledCheckinCount === 0 ? '从添加签到网站开始' : waitingToday === 0 ? '今日签到已全部完成' : '今天还有 ' + waitingToday + ' 个站点待完成'}</h2>
+              <p className="daily-subtitle">{dailySummary} <span>北京时间</span></p>
+            </div>
+            <div className="daily-panel-progress">
+              <div
+                className="daily-ring"
+                role={enabledCheckinCount > 0 ? 'progressbar' : undefined}
+                aria-label={enabledCheckinCount > 0 ? '今日签到完成比例' : undefined}
+                aria-valuemin={enabledCheckinCount > 0 ? 0 : undefined}
+                aria-valuemax={enabledCheckinCount > 0 ? enabledCheckinCount : undefined}
+                aria-valuenow={enabledCheckinCount > 0 ? completedToday : undefined}
+                aria-valuetext={enabledCheckinCount > 0 ? completedToday + ' / ' + enabledCheckinCount + ' 个站点已完成' : undefined}
+              >
+                <span className="daily-ring-track" style={{ background: `conic-gradient(#f1ca6c ${completePercent}%, rgba(255,255,255,.16) 0)` }} />
+                <span className="daily-ring-value"><strong>{completedToday}</strong><small>/ {enabledCheckinCount}</small></span>
+              </div>
+              <span className="daily-ring-label">{enabledCheckinCount ? completePercent + '% 已完成' : '暂无签到站点'}</span>
+            </div>
+            <div className="daily-panel-actions">
+              <button type="button" className="button button-primary daily-primary" onClick={() => void runCheckin()} disabled={actionBusy || pendingSites.length === 0}>
+                {busyAction?.startsWith('checkin') ? <LoaderCircle size={16} className="spin" /> : <Play size={15} fill="currentColor" />}
+                {dailyButtonLabel}
+              </button>
+              {retryableSites.length > 0 && <button type="button" className="button button-outline" onClick={() => void runCheckin(undefined, true)} disabled={actionBusy}><RotateCcw size={15} /> 重试异常 · {retryableSites.length}</button>}
+              {!pendingSites.length && needsAttention > 0 && <button type="button" className="text-action" onClick={() => { setFilter('attention'); setSearch('') }}>处理凭据与运行提示 <ArrowRight size={14} /></button>}
+            </div>
+          </section>
+
+          <div className="metrics-grid">
+            <MetricCard label="已添加网站" value={sites.length} detail="查看全部网站" icon={LayoutDashboard} tone="blue" onClick={() => { setFilter('all'); setSearch('') }} />
+            <MetricCard label="今日已完成" value={completedToday} detail="查看完成站点" icon={CheckCheck} tone="green" onClick={() => { setFilter('completed'); setSearch('') }} />
+            <MetricCard label="需要关注" value={needsAttention} detail="查看待处理事项" icon={AlertTriangle} tone="amber" onClick={() => { setFilter('attention'); setSearch('') }} />
+            <MetricCard label="自动任务" value={automaticCount} detail={settings.autoEnabled ? '已开启每日调度' : '调度已暂停'} icon={CalendarClock} tone="violet" onClick={() => setSection('automation')} />
+          </div>
         </div>
 
-        <section className="daily-panel">
-          <div className="daily-panel-copy">
-            <span className="daily-panel-icon"><Sparkles size={18} /></span>
-            <div>
-              <strong>{formatDateLong(new Date().toISOString())}</strong>
-              <p>{enabledCheckinCount ? `今天有 ${enabledCheckinCount} 个启用的签到站点。` : '添加支持的站点并配置凭据后，即可开始签到。'} {settings.autoEnabled ? '自动任务已开启。' : '自动任务当前已暂停。'}</p>
+        {batchRun && (
+          <details className="batch-panel" open={batchPanelOpen} onToggle={(event) => setBatchPanelOpen(event.currentTarget.open)}>
+            <summary className="batch-summary">
+              <span>{batchRun.results ? <CheckCheck size={17} /> : <LoaderCircle size={17} className={busyAction?.startsWith('checkin') ? 'spin' : ''} />}{batchRun.results ? '本次签到结果' : busyAction?.startsWith('checkin') ? '签到进行中' : '运行结果待核实'}</span>
+              <span role="status">{settledBatchIds.size} / {batchRun.siteIds.length} 已返回结果</span>
+              <ChevronRight size={16} className="batch-chevron" />
+            </summary>
+            <div className="batch-result-list">
+              {batchRun.siteIds.map((id) => {
+                const site = sites.find((item) => item.id === id)
+                const result = batchResults.find((item) => item.siteId === id)
+                return (
+                  <div className="batch-result-row" key={id}>
+                    <div>
+                      <strong>{site?.name ?? '网站已移除'}</strong>
+                      <p>{result?.message ?? (busyAction?.startsWith('checkin') ? '正在等待本次请求返回结果' : '请查看运行记录核实状态')}</p>
+                    </div>
+                    <StatusPill status={result?.status ?? (busyAction?.startsWith('checkin') ? (site?.status === 'running' ? 'running' : '等待结果') : 'needs_action')} />
+                    {site && result?.status === 'failed' && (
+                      <button type="button" className="text-action" onClick={() => void runCheckin(site)} disabled={actionBusy}>重试</button>
+                    )}
+                    {site && result?.status === 'needs_auth' && (
+                      <button type="button" className="text-action" onClick={() => setDialog({ type: 'credentials', site })} disabled={actionBusy}>更新凭据</button>
+                    )}
+                    {site && result?.status === 'needs_action' && <a className="text-action" href={site.url} target="_blank" rel="noopener noreferrer">打开原站 <ExternalLink size={13} /></a>}
+                  </div>
+                )
+              })}
             </div>
-          </div>
-          <button
-            type="button"
-            className="button button-primary"
-            onClick={() => void runCheckin()}
-            disabled={actionBusy || enabledCheckinCount === 0}
-          >
-            {busyAction?.startsWith('checkin') ? <LoaderCircle size={16} className="spin" /> : <Play size={15} fill="currentColor" />}
-            运行全部签到
-          </button>
-        </section>
+          </details>
+        )}
 
         <section className="section-block" aria-labelledby="sites-heading">
           <div className="section-heading-row">
             <div>
-              <h2 id="sites-heading">网站</h2>
+              <span className="section-kicker">站点工作区</span>
+              <h2 id="sites-heading">我的网站</h2>
             </div>
           </div>
 
           <div className="site-toolbar">
-            <div className="filter-tabs" role="tablist" aria-label="筛选网站">
+            <div className="filter-tabs" role="group" aria-label="筛选网站">
               {filterItems.map((item) => (
                 <button
                   key={item.id}
                   type="button"
-                  role="tab"
-                  aria-selected={filter === item.id}
+                  aria-pressed={filter === item.id}
                   className={filter === item.id ? 'filter-tab active' : 'filter-tab'}
                   onClick={() => setFilter(item.id)}
                 >
                   {item.label}
-                  {item.id === 'all' && <span>{sites.length}</span>}
+                  <span>{siteCounts[item.id]}</span>
                 </button>
               ))}
             </div>
+            <div className="site-toolbar-controls">
+              <label className="site-sort"><span className="sr-only">网站排序</span><select value={siteSort} onChange={(event) => setSiteSort(event.target.value)}><option value="default">默认排序</option><option value="attention">需处理优先</option><option value="name">名称排序</option></select></label>
             <label className="search-field">
               <Search size={16} aria-hidden="true" />
               <span className="sr-only">搜索网站名称或网址</span>
               <input type="search" placeholder="搜索网站" value={search} onChange={(event) => setSearch(event.target.value)} />
               {search && <button type="button" aria-label="清空搜索" onClick={() => setSearch('')}><X size={14} /></button>}
             </label>
+            </div>
           </div>
+          <div className="site-results-count"><span>显示 {visibleSites.length} / {sites.length} 个网站</span>{(filter !== 'all' || search) && <button type="button" className="text-action" onClick={() => { setFilter('all'); setSearch('') }}><X size={13} /> 清除筛选</button>}</div>
 
           {visibleSites.length > 0 ? (
             <div className="site-grid">
@@ -720,7 +850,8 @@ function App() {
                   key={site.id}
                   site={site}
                   busy={actionBusy}
-                  running={site.enabled && (busyAction === 'checkin:all' || busyAction === `checkin:${site.id}`)}
+                  running={site.enabled && isCheckinSite(site) && busyAction === 'checkin:' + site.id}
+                  queued={Boolean(busyAction === 'checkin:all' && batchRun?.siteIds.includes(site.id) && site.status !== 'running' && !settledBatchIds.has(site.id))}
                   refreshingBalance={site.enabled && (busyAction === 'balance:all' || busyAction === `balance:${site.id}`)}
                   onCheckin={(selected) => void runCheckin(selected)}
                   onRefreshBalance={(selected) => void refreshBalances(selected)}
@@ -746,7 +877,7 @@ function App() {
         {runs.length > 0 && (
           <section className="section-block recent-activity">
             <div className="section-heading-row">
-              <div><h2>最近运行</h2></div>
+              <div><span className="section-kicker">运行动态</span><h2>最近运行</h2></div>
               <button type="button" className="text-action view-all-action" onClick={() => setSection('history')}>查看全部 <ChevronRight size={15} /></button>
             </div>
             <div className="recent-run-list">{runs.slice(0, 3).map((run) => <RunRow key={run.id} run={run} />)}</div>
@@ -757,17 +888,7 @@ function App() {
   }
 
   function renderHistory() {
-    return (
-      <section className="section-block page-section">
-        {runs.length > 0 ? (
-          <div className="history-list">
-            {runs.map((run) => <RunRow key={run.id} run={run} />)}
-          </div>
-        ) : (
-          <EmptyState icon={<Clock3 size={23} />} title="还没有签到记录" body="手动运行一次签到，或开启自动任务。运行结果会显示在这里。" action={<button type="button" className="button button-outline" onClick={() => setSection('overview')}>前往网站总览 <ArrowRight size={15} /></button>} />
-        )}
-      </section>
-    )
+    return <HistoryPanel key={dashboard!.ownerId} runs={runs} onOverview={() => setSection('overview')} />
   }
 
   function renderAutomation() {
@@ -827,7 +948,7 @@ function App() {
           {automatableSites.length > 0 ? (
             <div className="automation-site-list">
               {automatableSites.map((site) => {
-                const needsPassword = site.adapter === 'agentrouter' && site.credentialKind !== 'password'
+                const needsPassword = requiresPasswordLogin(site) && site.credentialKind !== 'password'
                 const unavailable = !site.enabled || !site.credentialConfigured || needsPassword
                 return (
                   <div className={`automation-site-row ${unavailable ? 'automation-site-unavailable' : ''}`} key={site.id}>
@@ -857,7 +978,7 @@ function App() {
           )}
         </section>
 
-        <div className="automation-note"><CircleHelp size={16} /><p>AgentRouter 通过账户密码重新登录，并以站点返回的奖励状态确认结果。OAuth 或验证码等交互式登录请打开站点完成。</p><a href="https://agentrouter.org" target="_blank" rel="noopener noreferrer" aria-label="打开 AgentRouter"><ExternalLink size={14} /></a></div>
+        <div className="automation-note"><CircleHelp size={16} /><p>支持账号密码的站点会在每次运行前自动登录。若站点要求验证码或双重验证（如 Turnstile、TOTP），请打开原站完成验证，或改用登录令牌。</p></div>
       </div>
     )
   }
@@ -945,6 +1066,7 @@ function App() {
               <button type="button" className="button button-outline header-balance" onClick={() => void refreshBalances()} disabled={actionBusy || !canRefreshBalances}>
                 <RefreshCw size={15} className={busyAction?.startsWith('balance:') ? 'spin' : undefined} />刷新余额
               </button>
+              <button type="button" className="button button-outline header-model-check" onClick={() => setDialog({ type: 'model-check' })} disabled={actionBusy}><Cpu size={15} />模型检测</button>
               <button type="button" className="button button-primary header-add" onClick={() => setDialog({ type: 'site', site: null })} disabled={actionBusy}><Plus size={16} /> 添加网站</button>
             </div>
           )}
@@ -957,6 +1079,7 @@ function App() {
             <button type="button" className="icon-button" aria-label="关闭提示" onClick={() => setAppError('')}><X size={15} /></button>
           </div>
         )}
+        {syncFailed && !appError && <div className="app-alert" role="status"><AlertTriangle size={16} /><span>同步暂时中断，当前显示上次获取的数据。</span><button type="button" className="text-action" onClick={() => void refreshDashboard(false)} disabled={actionBusy}>重新连接</button></div>}
         {notice && (
           <div className={`notice-banner ${noticeTone === 'attention' ? 'notice-attention' : ''}`} role="status" aria-live="polite">
             {noticeTone === 'attention' ? <AlertTriangle size={16} /> : <CheckCheck size={16} />}
@@ -982,6 +1105,7 @@ function App() {
       </nav>
 
       {dialog?.type === 'account' && <AccountModal user={session.user} busy={busyAction === 'account-password'} onClose={() => setDialog(null)} onSave={changePassword} />}
+      {dialog?.type === 'model-check' && <ModelCheckModal onClose={() => setDialog(null)} />}
 
       {dialog?.type === 'site' && (
         <SiteEditorModal

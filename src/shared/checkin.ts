@@ -3,6 +3,15 @@ import { z } from 'zod';
 export const checkinProtocols = ['sub2api', 'omniai', 'casa', 'jarvis', 'newapi', 'agentrouter', 'custom'] as const;
 export type CheckinProtocol = typeof checkinProtocols[number];
 
+export function protocolSupportsPassword(protocol: CheckinProtocol): boolean {
+  return protocol === 'sub2api'
+    || protocol === 'omniai'
+    || protocol === 'casa'
+    || protocol === 'jarvis'
+    || protocol === 'newapi'
+    || protocol === 'agentrouter';
+}
+
 export interface CheckinConfig {
   protocol: CheckinProtocol;
   path?: string;

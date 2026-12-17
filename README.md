@@ -15,24 +15,29 @@
 - 管理员创建用户、重置用户密码及启用或停用账号，用户可修改自己的密码。
 - Cookie 保持会话，修改密码或停用账号后撤销旧会话。
 - 登录令牌与可选账号密码采用 AES-256-GCM 加密保存。
+- 支持账号密码登录的站点会在每次执行前自动登录，遇到验证码或双重验证时提示人工处理。
 - 自动刷新支持刷新令牌的站点，避免同日重复请求和并发重复执行。
 - 桌面与手机布局。
+- 总览展示今日完成进度，支持需处理站点筛选和排序，批量签到逐站汇总结果。
+- 运行记录支持按网站、结果、触发方式和北京时间日期筛选，并按日期分组。
 
 ## 首批站点
 
 | 站点 | 管理方式 | 凭证 |
 | --- | --- | --- |
-| 星驰 API，xingchiapi.com | 每日签到 | auth_token，可选 refresh_token |
-| OmniAI，sub.omniai.cc | 每日签到 | auth_token，可选 refresh_token |
-| 大肥鱼，apikey.casa | 每日签到 | auth_token，可选 refresh_token |
-| AgentRouter，agentrouter.org | 重新登录领取奖励 | 账号名称与密码 |
-| OpenMinds，openminds.one | 网站书签 | 无 |
+| 星驰 API，xingchiapi.com | 每日签到 | 账号密码；或 auth_token（可选 refresh_token） |
+| OmniAI，sub.omniai.cc | 每日签到 | 账号密码；或 auth_token（可选 refresh_token） |
+| 大肥鱼，apikey.casa | 每日签到 | 账号密码；或 auth_token（可选 refresh_token） |
+| AgentRouter，agentrouter.org | 登录奖励 / 余额账户 | 账号名称与密码 |
+| OpenMinds，openminds.one | 网站书签，可切换余额/签到 | 账号密码；或登录令牌 |
 | NOFX，nofxone.com | 网站书签 | 无 |
-| 贾维斯公益站，jarvisai.to | 福利签到 | auth_token，可选 refresh_token |
-| KeyRuo，keyruo.com | 网站书签 | 可切换为 Sub2API 签到 |
+| 贾维斯公益站，jarvisai.to | 福利签到 | 账号密码；或 auth_token（可选 refresh_token） |
+| KeyRuo，keyruo.com | 网站书签，可切换余额/签到 | 可切换为 Sub2API，支持账号密码 |
 | kunsubapi，sub.kunsubapi.com | 网站书签 | 按需切换为签到站点 |
 
-前三站使用各自的真实签到路径。AgentRouter 只有在登录响应明确返回 `checked_in: true` 时才记为签到成功。使用 OAuth、两步验证或遇到验证码时，面板提示打开原站处理。
+前三站使用各自的真实签到路径。Sub2API 系站点、贾维斯、New API（含 AgentRouter 余额账户）都支持账号密码登录：密码加密保存，每次签到或查询余额前自动登录，临时生成的登录令牌不会覆盖保存的密码。AgentRouter 登录奖励仍只有在登录响应明确返回 `checked_in: true` 时才记为签到成功。使用 OAuth、双重验证或遇到验证码时，面板提示打开原站处理。
+
+2026-12-17 复核：KeyRuo 与 AgentRouter 的登录接口未启用 Turnstile，可直接用账号密码登录；KeyRuo 账号若自行开启 TOTP 双重验证，会提示人工处理。OpenMinds 与贾维斯公益站的登录接口启用了 Turnstile 人机验证，后台密码登录会被站点拒绝并显示“需要手动处理”，此时请改用登录令牌或在原站完成验证。星驰 API 当前同样启用 Turnstile。
 
 新增公网 HTTPS 网站可选择 Sub2API、OmniAI 日历、兑换签到、贾维斯福利、New API 或自定义接口，保存后继续配置凭据。账号密码登录奖励支持 AgentRouter 兼容接口。已有书签可以通过“编辑”切换管理方式。
 
@@ -54,7 +59,7 @@
 
 1. 点击“添加网站”，填写网站名称和 HTTPS 地址。已有书签可点击“编辑”。
 2. 将管理方式改为“每日签到”，按照网站的真实接口选择协议。
-3. 保存后填写登录凭据。Sub2API、OmniAI、兑换签到和贾维斯福利使用 Bearer 令牌，可选填写刷新令牌。New API 和自定义接口支持 Bearer 或 Cookie，可选填写数字用户 ID，作为 `New-Api-User` 请求头发送。
+3. 保存后填写登录凭据。Sub2API、OmniAI、兑换签到、贾维斯福利、New API 和 AgentRouter 默认使用账号密码登录：系统在每次签到或查询余额前调用站点登录接口获取临时会话，加密保存的仍是账号密码；遇到验证码或双重验证时会提示需要手动处理，可改用 Bearer 令牌。Sub2API 系站点也支持 Bearer 令牌和可选刷新令牌。New API 还支持 Bearer 或 Cookie，以及可选的数字用户 ID（作为 `New-Api-User` 请求头发送）。自定义接口仍只支持 Bearer 或 Cookie。
 4. 点击“立即签到”验证。配置完成的站点会加入“一键签到”，也可在“自动任务”中选中。
 
 | 协议 | 签到接口 | 成功判断 |
@@ -76,9 +81,9 @@ KeyRuo 的公开客户端支持 Sub2API 签到协议。贾维斯使用独立福�
 
 支持的签到站点会显示可用余额及查询时间，金额四舍五入并固定显示两位小数。可单独刷新或点击页面顶部“刷新余额”批量查询。保存凭据后会查询一次余额，成功签到后也会更新。每次查询按用户隔离，并与签到共用站点执行锁。
 
-Sub2API、OmniAI、兑换签到和贾维斯使用 `GET /api/v1/auth/me` 返回的 `balance`，单位为美元。New API 使用 `GET /api/user/self` 返回的原始 `quota`，显示为额度。查询失败或响应缺少有效数值时显示提示与查询时间，确认的零余额会正常显示。
+Sub2API、OmniAI、兑换签到和贾维斯使用 `GET /api/v1/auth/me` 返回的 `balance`，单位为美元。New API 使用 `GET /api/user/self` 返回的 `quota`，并匿名读取同站点 `GET /api/status`。公开配置明确以美元显示且提供有效 `quota_per_unit` 时，将额度除以该比例显示为美元；其他配置显示为原始额度。AgentRouter 的公开比例为 500,000，例如 211,286,331 额度显示为 $422.57。升级后点击“刷新余额”更新此前保存的额度快照。查询失败或响应缺少有效数值时显示提示与查询时间，确认的零余额会正常显示。
 
-只需查看账户余额时，在网站编辑窗口选择“仅查询余额”，再选择对应余额协议并保存凭据。该模式不加入一键签到或定时签到。AgentRouter 账户密码授权和自定义签到接口暂不提供余额查询。
+只需查看账户余额时，在网站编辑窗口选择“仅查询余额”，再选择对应余额协议并保存凭据。该模式不加入一键签到或定时签到。AgentRouter 账户（New API 协议）同样支持账号密码登录查询余额；自定义签到接口不提供余额查询。
 
 刷新令牌为可选字段。支持自动续期的站点会在登录令牌失效后尝试刷新，未提供刷新令牌时可重新保存登录令牌。面板根据令牌中的过期时间显示提示，实际登录状态以站点响应为准。
 
@@ -198,3 +203,11 @@ npx wrangler deploy --dry-run
 | `tests` | 协议与集成测试 |
 
 接口调查记录见 `docs/site-protocols.md`。
+
+## 界面参考
+
+本项目参考以下开源项目的信息组织与交互方式，并结合当前站点管理流程独立实现。
+
+- All API Hub 的账户签到状态与逐账户运行结果。[项目](https://github.com/qixing-jk/all-api-hub)
+- 青龙面板的任务状态筛选与今日运行结果。[项目](https://github.com/whyour/qinglong)
+- Uptime Kuma 的列表状态层级与异常提示。[项目](https://github.com/louislam/uptime-kuma)

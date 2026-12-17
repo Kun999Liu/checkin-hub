@@ -56,6 +56,15 @@ test('unauthenticated access is rejected and mutations require same origin', asy
   assert.deepEqual(await (await request('/api/session')).json(), { configured: true, authenticated: true, user: { id: 'owner', username: 'admin', role: 'admin' } });
 });
 
+test('model inspection is authenticated, same-origin, and validates the request before any upstream call', async () => {
+  assert.equal((await request('/api/models/inspect', 'POST', { baseUrl: 'https://api.provider.example/v1', apiKey: 'secret' }, '')).status, 401);
+  assert.equal((await request('/api/models/inspect', 'POST', { baseUrl: 'https://api.provider.example/v1', apiKey: 'secret' }, cookie, 'https://evil.example')).status, 403);
+  const invalid = await request('/api/models/inspect', 'POST', { baseUrl: 'http://127.0.0.1', apiKey: 'secret' });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.headers.get('Cache-Control'), 'no-store');
+  assert.doesNotMatch(await invalid.text(), /secret/);
+});
+
 test('initial dashboard contains nine default sites and no credential material', async () => {
   const response = await request('/api/dashboard');
   assert.equal(response.status, 200);
@@ -271,6 +280,101 @@ test('configured public sites accept encrypted authentication and join manual ch
   }
 });
 
+test('password credentials are accepted for Sub2API, Jarvis and New API sites and stay encrypted', async () => {
+  const createdSites: string[] = [];
+  const database = await runtime.getD1Database('DB');
+  try {
+    for (const [name, url, mode, protocol] of [
+      ['Sub2API 账户密码', 'https://password-sub2api.example.com', 'account', 'sub2api'],
+      ['贾维斯账户密码', 'https://password-jarvis.example.com', 'checkin', 'jarvis'],
+      ['New API 账户密码', 'https://password-newapi.example.com', 'account', 'newapi'],
+    ] as const) {
+      const created: any = await (await request('/api/sites', 'POST', {
+        name, url, mode, checkinConfig: { protocol },
+      })).json();
+      createdSites.push(created.id);
+      const saved = await request(`/api/sites/${created.id}/credentials`, 'PUT', {
+        kind: 'password', username: 'person@example.com', password: 'private-account-password',
+      });
+      assert.equal(saved.status, 200);
+      const row = await database.prepare('SELECT * FROM sites WHERE id = ?').bind(created.id).first<SiteRow>();
+      assert.ok(row?.credential && row.credential.startsWith('v1.'));
+      assert.ok(!row.credential.includes('private-account-password') && !row.credential.includes('person@example.com'));
+      assert.equal(row.credential_kind, 'password');
+      assert.equal(row.credential_expires_at, null);
+      assert.equal(row.has_refresh_token, 0);
+    }
+    const loginSite: any = await (await request('/api/sites', 'POST', {
+      name: 'AgentRouter 登录奖励', url: 'https://agentrouter.org', mode: 'login',
+    })).json();
+    createdSites.push(loginSite.id);
+    assert.equal((await request(`/api/sites/${loginSite.id}/credentials`, 'PUT', {
+      kind: 'bearer', value: 'not-allowed-for-login-reward',
+    })).status, 400);
+    assert.equal((await request(`/api/sites/${loginSite.id}/credentials`, 'PUT', {
+      kind: 'password', username: 'agentrouter-account', password: 'private-agentrouter-password',
+    })).status, 200);
+
+    const dashboardText = await (await request('/api/dashboard')).text();
+    assert.ok(!dashboardText.includes('private-account-password') && !dashboardText.includes('person@example.com'));
+    const dashboard: any = JSON.parse(dashboardText);
+    for (const id of createdSites) {
+      const siteRow = dashboard.sites.find((item: any) => item.id === id);
+      assert.equal(siteRow.credentialKind, 'password');
+      assert.equal(siteRow.credentialExpiresAt, null);
+      assert.equal(siteRow.hasRefreshToken, false);
+    }
+  } finally {
+    for (const id of createdSites) await request(`/api/sites/${id}`, 'DELETE');
+  }
+});
+
+test('password-authorized Sub2API sites run check-ins and keep the account credential', async () => {
+  const created: any = await (await request('/api/sites', 'POST', {
+    name: 'OpenMinds 签到', url: 'https://openminds.one', mode: 'checkin', checkinConfig: { protocol: 'sub2api' },
+  })).json();
+  try {
+    assert.equal((await request(`/api/sites/${created.id}/credentials`, 'PUT', {
+      kind: 'password', username: 'person@example.com', password: 'private-account-password',
+    })).status, 200);
+    const database = await runtime.getD1Database('DB');
+    const encryptionKey = Buffer.alloc(32, 7).toString('base64');
+    const upstream = mock.method(globalThis, 'fetch', async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (url === 'https://openminds.one/api/v1/auth/login') {
+        assert.equal(init?.method, 'POST');
+        assert.deepEqual(JSON.parse(String(init?.body)), { email: 'person@example.com', password: 'private-account-password' });
+        return Response.json({ code: 0, data: { access_token: 'temporary-access', refresh_token: 'temporary-refresh' } });
+      }
+      if (url === 'https://openminds.one/api/v1/user/checkin') {
+        assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer temporary-access');
+        return Response.json(init?.method === 'POST'
+          ? { code: 0, data: { status: { claimed_today: true }, amount: 10 } }
+          : { code: 0, data: { claimed_today: false } });
+      }
+      if (url === 'https://openminds.one/api/v1/auth/me') {
+        assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer temporary-access');
+        return Response.json({ code: 0, data: { balance: 12.5 } });
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+    try {
+      const result = await runCheckins({ DB: database, ENCRYPTION_KEY: encryptionKey } as Env, 'manual', [created.id]);
+      assert.equal(result.results[0].status, 'success');
+    } finally {
+      upstream.mock.restore();
+    }
+    const row = await database.prepare('SELECT credential_kind, has_refresh_token, credential FROM sites WHERE id = ?').bind(created.id).first<SiteRow>();
+    assert.equal(row?.credential_kind, 'password');
+    assert.equal(row?.has_refresh_token, 0);
+    assert.deepEqual(await decryptCredential(row!.credential!, created.id, encryptionKey), {
+      kind: 'password', value: '', username: 'person@example.com', password: 'private-account-password',
+    });
+  } finally {
+    await request(`/api/sites/${created.id}`, 'DELETE');
+  }
+});
+
 test('an existing bookmark can become a configured check-in site and ordinary edits retain authorization', async () => {
   const created: any = await (await request('/api/sites', 'POST', { name: '已有收藏', url: 'https://saved.example.com', mode: 'bookmark' })).json();
   const id = created.id;
@@ -313,7 +417,8 @@ test('invalid configured requests and incompatible credentials return validation
     assert.equal((await request('/api/sites', 'POST', { name: '无效配置', url: 'https://config.example.com', mode: 'checkin', checkinConfig })).status, 400);
   }
   const created: any = await (await request('/api/sites', 'POST', {
-    name: '校验凭据', url: 'https://auth.example.com', mode: 'checkin', checkinConfig: { protocol: 'newapi' },
+    name: '校验凭据', url: 'https://auth.example.com', mode: 'checkin',
+    checkinConfig: { protocol: 'custom', path: '/api/checkin', method: 'POST', successPath: 'success', successValue: true },
   })).json();
   try {
     for (const credential of [

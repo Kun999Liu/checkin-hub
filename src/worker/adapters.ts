@@ -14,6 +14,7 @@ interface ApiReply {
 interface RunContext {
   credential: Credential;
   refreshed: boolean;
+  persistedCredential?: Credential;
 }
 
 interface EndpointSet {
@@ -80,6 +81,42 @@ function dataFrom(reply: ApiReply): Record<string, unknown> | null {
   return reply.body.data;
 }
 
+function newApiQuotaInUsd(reply: ApiReply, quota: number): number | null {
+  if (!reply.response?.ok || !isRecord(reply.body) || reply.body.success !== true || !isRecord(reply.body.data)) {
+    return null;
+  }
+
+  const data = reply.body.data;
+  const currency = isRecord(data.currency) ? data.currency : null;
+  const displayTypes = [
+    data.quota_display_type,
+    data.quotaDisplayType,
+    data.display_currency,
+    data.displayCurrency,
+    data.currency_code,
+    data.currencyCode,
+    currency?.quota_display_type,
+    currency?.quotaDisplayType,
+    currency?.display_currency,
+    currency?.displayCurrency,
+    currency?.currency_code,
+    currency?.currencyCode,
+    currency?.code,
+    typeof data.currency === 'string' ? data.currency : undefined,
+  ].filter((value): value is string => typeof value === 'string');
+  const displaysUsd = displayTypes.length > 0
+    ? data.display_in_currency !== false && displayTypes.every((value) => value.trim().toUpperCase() === 'USD')
+    : data.display_in_currency === true;
+  const quotaPerUnit = data.quota_per_unit ?? currency?.quota_per_unit ?? currency?.quotaPerUnit;
+
+  if (!displaysUsd || typeof quotaPerUnit !== 'number' || !Number.isFinite(quotaPerUnit) || quotaPerUnit <= 0) {
+    return null;
+  }
+
+  const value = quota / quotaPerUnit;
+  return Number.isFinite(value) ? value : null;
+}
+
 function hasDuplicateReason(reply: ApiReply): boolean {
   if (!isRecord(reply.body)) return false;
   const reason = reply.body.reason;
@@ -109,7 +146,177 @@ function amountMessage(data: Record<string, unknown>, prefix: string): string {
 }
 
 function resultWithCredential(context: RunContext, status: CheckinResult['status'], message: string): CheckinResult {
-  return { status, message, credential: context.credential };
+  return { status, message, credential: context.persistedCredential ?? context.credential };
+}
+
+type AuthFailure = {
+  status: 'failed' | 'needs_auth' | 'needs_action';
+  message: string;
+  credential?: Credential;
+};
+
+type AuthContextResult =
+  | { ok: true; context: RunContext }
+  | { ok: false; result: AuthFailure };
+
+function isInvalidCredentialMessage(value: unknown): boolean {
+  return typeof value === 'string'
+    && /(?:用户名|账号|邮箱|密码).{0,16}(?:错误|不正确|无效)|invalid (?:email|password|credentials)|incorrect (?:email|password|username)|wrong password|(?:user|account) (?:has been |is )?banned|用户已被封禁/i.test(value);
+}
+
+function responseCookies(reply: ApiReply): string[] {
+  const response = reply.response;
+  if (!response) return [];
+  const headers = response.headers as Headers & { getSetCookie?: () => string[] };
+  if (typeof headers.getSetCookie === 'function') return headers.getSetCookie();
+  const header = response.headers.get('set-cookie');
+  return header ? [header] : [];
+}
+
+function sessionCookieFrom(reply: ApiReply): string | null {
+  for (const header of responseCookies(reply)) {
+    for (const item of header.split(/,(?=\s*[^;,=\s]+=)/)) {
+      const match = /^session=([^;,\s]+)/.exec(item.trim());
+      if (match) return `session=${match[1]}`;
+    }
+  }
+  return null;
+}
+
+function newApiHeaders(credential: Credential): Headers {
+  const headers = new Headers({ Accept: 'application/json' });
+  if (credential.kind === 'bearer' && credential.value) headers.set('Authorization', `Bearer ${credential.value}`);
+  else if (credential.kind === 'cookie' && credential.value) headers.set('Cookie', credential.value);
+  if (credential.userId) headers.set('New-Api-User', credential.userId);
+  return headers;
+}
+
+async function createSub2ApiContext(
+  credential: Credential,
+  request: Requester,
+  base: string,
+): Promise<AuthContextResult> {
+  if (credential.kind === 'bearer' && credential.value) {
+    return { ok: true, context: { credential, refreshed: false } };
+  }
+  if (credential.kind !== 'password' || !credential.username || !credential.password) {
+    return {
+      ok: false,
+      result: { status: 'needs_auth', message: '请保存网站的 Bearer 令牌，或改用账号密码登录', credential },
+    };
+  }
+
+  const reply = await fetchJson(request, base + '/api/v1/auth/login', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-User-UI-Request': '1' },
+    body: JSON.stringify({ email: credential.username, password: credential.password }),
+  });
+  if (!reply.response) {
+    return { ok: false, result: { status: 'failed', message: '无法连接登录服务，请稍后重试', credential } };
+  }
+  const body = reply.isJson && isRecord(reply.body) ? reply.body : null;
+  const data = body ? (isRecord(body.data) ? body.data : body) : null;
+  if (data && (data.requires_2fa === true || typeof data.temp_token === 'string')) {
+    return { ok: false, result: { status: 'needs_action', message: '站点要求双重验证，请打开网站完成登录', credential } };
+  }
+  if (isCaptchaReply(reply) || reply.response.status === 403 || reply.response.status === 429) {
+    return { ok: false, result: { status: 'needs_action', message: '站点要求验证码或额外验证，请打开网站完成登录', credential } };
+  }
+  if (reply.response.status === 401) {
+    return { ok: false, result: { status: 'needs_auth', message: '账号或密码不正确', credential } };
+  }
+  const businessError = body !== null && ((typeof body.code === 'number' && body.code !== 0) || body.success === false);
+  if (businessError) {
+    if (isInvalidCredentialMessage(body?.message) || isInvalidCredentialMessage(body?.reason)) {
+      return { ok: false, result: { status: 'needs_auth', message: '账号或密码不正确', credential } };
+    }
+    return { ok: false, result: { status: 'failed', message: '登录请求未成功，请打开网站确认账号登录方式', credential } };
+  }
+  if (!reply.response.ok || !data || typeof data.access_token !== 'string' || !data.access_token) {
+    return { ok: false, result: { status: 'failed', message: '登录响应无法识别，请打开网站确认账号登录方式', credential } };
+  }
+  return {
+    ok: true,
+    context: {
+      credential: {
+        kind: 'bearer',
+        value: data.access_token,
+        ...(typeof data.refresh_token === 'string' && data.refresh_token ? { refreshToken: data.refresh_token } : {}),
+      },
+      refreshed: false,
+      persistedCredential: credential,
+    },
+  };
+}
+
+async function createNewApiContext(
+  credential: Credential,
+  request: Requester,
+  base: string,
+): Promise<AuthContextResult> {
+  if ((credential.kind === 'bearer' || credential.kind === 'cookie') && credential.value) {
+    return { ok: true, context: { credential, refreshed: false } };
+  }
+  if (credential.kind !== 'password' || !credential.username || !credential.password) {
+    return {
+      ok: false,
+      result: { status: 'needs_auth', message: '请保存 New API 的登录令牌、Cookie，或改用账号密码登录', credential },
+    };
+  }
+
+  const loginPath = base === 'https://agentrouter.org' ? '/api/user/login?turnstile=' : '/api/user/login';
+  const reply = await fetchJson(request, base + loginPath, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: credential.username, password: credential.password }),
+  });
+  if (!reply.response) {
+    return { ok: false, result: { status: 'failed', message: '无法连接登录服务，请稍后重试', credential } };
+  }
+  const body = reply.isJson && isRecord(reply.body) ? reply.body : null;
+  const data = body && isRecord(body.data) ? body.data : null;
+  if (data && (data.requires_2fa === true || data.two_factor_required === true || typeof data.temp_token === 'string')) {
+    return { ok: false, result: { status: 'needs_action', message: '站点要求双重验证，请打开网站完成登录', credential } };
+  }
+  if (isCaptchaReply(reply) || reply.response.status === 403 || reply.response.status === 429) {
+    return { ok: false, result: { status: 'needs_action', message: '站点要求验证码或额外验证，请打开网站完成登录', credential } };
+  }
+  if (reply.response.status === 401) {
+    return { ok: false, result: { status: 'needs_auth', message: '账号或密码不正确', credential } };
+  }
+  if (!reply.response.ok || !body || body.success === false) {
+    if (body && (isInvalidCredentialMessage(body.message) || isInvalidCredentialMessage(body.reason))) {
+      return { ok: false, result: { status: 'needs_auth', message: '账号或密码不正确', credential } };
+    }
+    return { ok: false, result: { status: 'failed', message: '登录请求未成功，请打开网站确认账号登录方式', credential } };
+  }
+  if (body.success !== true || !data) {
+    return { ok: false, result: { status: 'failed', message: '登录响应无法识别，请打开网站确认账号登录方式', credential } };
+  }
+
+  const user = isRecord(data.user) ? data.user : null;
+  const rawId = user?.id ?? data.id ?? data.user_id;
+  const userId = typeof rawId === 'number' && Number.isSafeInteger(rawId) && rawId > 0 ? String(rawId)
+    : typeof rawId === 'string' && /^\d{1,32}$/.test(rawId) ? rawId : undefined;
+  const sessionCookie = sessionCookieFrom(reply);
+  const accessToken = typeof data.access_token === 'string' && data.access_token.trim() ? data.access_token.trim() : null;
+  let effective: Credential;
+  if (sessionCookie) {
+    effective = { kind: 'cookie', value: sessionCookie, ...(userId ? { userId } : {}) };
+  } else if (accessToken) {
+    effective = {
+      kind: 'bearer',
+      value: accessToken,
+      ...(userId ? { userId } : {}),
+      ...(typeof data.refresh_token === 'string' && data.refresh_token ? { refreshToken: data.refresh_token } : {}),
+    };
+  } else {
+    return { ok: false, result: { status: 'needs_action', message: '登录成功但站点未返回可用的登录会话，请打开网站完成登录', credential } };
+  }
+  return {
+    ok: true,
+    context: { credential: effective, refreshed: false, persistedCredential: credential },
+  };
 }
 
 async function refreshCredential(
@@ -192,12 +399,10 @@ async function executeSub2Api(
   resolvedUrl: string,
   protocol: CheckinProtocol,
 ): Promise<CheckinResult> {
-  if (credential.kind !== 'bearer' || !credential.value) {
-    return { status: 'needs_auth', message: '请保存网站的 Bearer 凭据以执行签到' };
-  }
-
   const endpoints = adapterEndpoints(protocol);
-  const context: RunContext = { credential, refreshed: false };
+  const auth = await createSub2ApiContext(credential, request, resolvedUrl);
+  if (!auth.ok) return auth.result;
+  const context = auth.context;
   const isOmniAi = protocol === 'omniai';
   const isXingchi = protocol === 'sub2api';
 
@@ -249,7 +454,7 @@ async function executeSub2Api(
 
 function jarvisFailure(reply: ApiReply, context: RunContext): CheckinResult | null {
   if (!reply.response) return resultWithCredential(context, 'failed', '无法连接贾维斯福利服务，请稍后重试');
-  if (reply.response.status === 401) return resultWithCredential(context, 'needs_auth', '贾维斯登录已过期，请更新登录令牌');
+  if (reply.response.status === 401) return resultWithCredential(context, 'needs_auth', '贾维斯登录已过期，请更新凭据');
   if (reply.response.status === 403 || reply.response.status === 429 || isCaptchaReply(reply)) {
     return resultWithCredential(context, 'needs_action', '贾维斯福利服务要求验证或当前账号不可签到，请打开福利页面处理');
   }
@@ -266,8 +471,9 @@ function jarvisFailure(reply: ApiReply, context: RunContext): CheckinResult | nu
 }
 
 async function executeJarvis(credential: Credential, request: Requester, base: string): Promise<CheckinResult> {
-  if (credential.kind !== 'bearer' || !credential.value) return { status: 'needs_auth', message: '请保存贾维斯的 Bearer 登录令牌' };
-  const context: RunContext = { credential, refreshed: false };
+  const auth = await createSub2ApiContext(credential, request, base);
+  if (!auth.ok) return auth.result;
+  const context = auth.context;
   const status = await requestSub2Api(request, base, '/perks/api/status', 'GET', context);
   const statusFailure = jarvisFailure(status, context);
   if (statusFailure) return statusFailure;
@@ -314,31 +520,38 @@ export async function queryBalance(site: SiteRow, credential: Credential, reques
     return { status: 'needs_action', message: '此网站尚未配置支持的余额协议' };
   }
   if (['sub2api', 'omniai', 'casa', 'jarvis'].includes(protocol)) {
-    if (credential.kind !== 'bearer' || !credential.value) return { status: 'needs_auth', message: '余额查询需要后台登录令牌' };
-    const context: RunContext = { credential, refreshed: false };
+    const auth = await createSub2ApiContext(credential, request, base);
+    if (!auth.ok) return { ...auth.result, message: auth.result.message.replace(/签到/g, '余额查询') };
+    const context = auth.context;
     const reply = await requestSub2Api(request, base, '/api/v1/auth/me', 'GET', context);
     const failure = failedApiReply(reply, context, false);
-    if (failure) return { status: failure.status === 'already' || failure.status === 'success' ? 'failed' : failure.status, message: failure.message.replace(/签到/g, '余额查询'), credential: context.credential };
+    if (failure) return { status: failure.status === 'already' || failure.status === 'success' ? 'failed' : failure.status, message: failure.message.replace(/签到/g, '余额查询'), credential: context.persistedCredential ?? context.credential };
     const data = dataFrom(reply);
     if (!data || typeof data.balance !== 'number' || !Number.isFinite(data.balance)) {
-      return { status: 'failed', message: '余额接口未返回有效金额，请打开网站核实', credential: context.credential };
+      return { status: 'failed', message: '余额接口未返回有效金额，请打开网站核实', credential: context.persistedCredential ?? context.credential };
     }
-    return { status: 'success', message: '余额已更新', value: data.balance, currency: 'USD', credential: context.credential };
+    return { status: 'success', message: '余额已更新', value: data.balance, currency: 'USD', credential: context.persistedCredential ?? context.credential };
   }
   if (protocol === 'newapi') {
-    if (!['bearer', 'cookie'].includes(credential.kind) || !credential.value) return { status: 'needs_auth', message: '余额查询需要登录令牌或 Cookie' };
-    const headers = new Headers({ Accept: 'application/json' });
-    headers.set(credential.kind === 'cookie' ? 'Cookie' : 'Authorization', credential.kind === 'cookie' ? credential.value : `Bearer ${credential.value}`);
-    if (credential.userId) headers.set('New-Api-User', credential.userId);
-    const reply = await fetchJson(request, `${base}/api/user/self`, { method: 'GET', headers });
-    if (!reply.response) return { status: 'failed', message: '无法连接余额查询服务，请稍后重试' };
-    if (reply.response.status === 401) return { status: 'needs_auth', message: '登录已过期，请更新凭据' };
-    if (reply.response.status === 403 || reply.response.status === 429 || isCaptchaReply(reply)) return { status: 'needs_action', message: '网站要求验证或用户 ID，请打开网站核实' };
+    const auth = await createNewApiContext(credential, request, base);
+    if (!auth.ok) return { ...auth.result, message: auth.result.message.replace(/签到/g, '余额查询') };
+    const context = auth.context;
+    const savedCredential = context.persistedCredential ? { credential: context.persistedCredential } : {};
+    const reply = await fetchJson(request, `${base}/api/user/self`, { method: 'GET', headers: newApiHeaders(context.credential) });
+    if (!reply.response) return { status: 'failed', message: '无法连接余额查询服务，请稍后重试', ...savedCredential };
+    if (reply.response.status === 401) return { status: 'needs_auth', message: '登录已过期，请更新凭据', ...savedCredential };
+    if (reply.response.status === 403 || reply.response.status === 429 || isCaptchaReply(reply)) {
+      return { status: 'needs_action', message: '网站要求验证或用户 ID，请打开网站核实', ...savedCredential };
+    }
     if (!reply.response.ok || !isRecord(reply.body) || reply.body.success !== true || !isRecord(reply.body.data)
       || typeof reply.body.data.quota !== 'number' || !Number.isFinite(reply.body.data.quota)) {
-      return { status: 'failed', message: '余额接口未返回有效额度，请检查所选协议' };
+      return { status: 'failed', message: '余额接口未返回有效额度，请检查所选协议', ...savedCredential };
     }
-    return { status: 'success', message: '可用额度已更新', value: reply.body.data.quota, currency: 'quota' };
+    const metadata = await fetchJson(request, base + '/api/status', { method: 'GET', headers: { Accept: 'application/json' } });
+    const usdValue = newApiQuotaInUsd(metadata, reply.body.data.quota);
+    return usdValue === null
+      ? { status: 'success', message: '可用额度已更新', value: reply.body.data.quota, currency: 'quota', ...savedCredential }
+      : { status: 'success', message: '可用额度已更新', value: usdValue, currency: 'USD', ...savedCredential };
   }
   return { status: 'needs_action', message: '此网站的授权方式暂不支持余额查询' };
 }
@@ -358,43 +571,53 @@ async function executeHttpCheckin(
   base: string,
   config: CheckinConfig,
 ): Promise<CheckinResult> {
-  if (!['bearer', 'cookie'].includes(credential.kind) || !credential.value) {
-    return { status: 'needs_auth', message: '请保存网站的访问令牌或登录 Cookie' };
-  }
-  const headers = new Headers({ Accept: 'application/json' });
-  if (credential.kind === 'bearer') headers.set('Authorization', `Bearer ${credential.value}`);
-  else headers.set('Cookie', credential.value);
-  if (credential.userId) headers.set('New-Api-User', credential.userId);
-
   const isNewApi = config.protocol === 'newapi';
+  let context: RunContext;
+  if (isNewApi) {
+    const auth = await createNewApiContext(credential, request, base);
+    if (!auth.ok) return auth.result;
+    context = auth.context;
+  } else {
+    if (!['bearer', 'cookie'].includes(credential.kind) || !credential.value) {
+      return { status: 'needs_auth', message: '请保存网站的访问令牌或登录 Cookie' };
+    }
+    context = { credential, refreshed: false };
+  }
+  const headers = newApiHeaders(context.credential);
+  const finish = (status: CheckinResult['status'], message: string): CheckinResult => ({
+    status,
+    message,
+    ...(context.persistedCredential ? { credential: context.persistedCredential } : {}),
+  });
+
   const path = isNewApi ? '/api/user/checkin' : config.path!;
   const method = isNewApi ? 'POST' : config.method!;
   const body = method === 'POST' && config.body ? config.body : undefined;
   if (body) headers.set('Content-Type', 'application/json');
   const reply = await fetchJson(request, resolveCheckinPath(base, path), { method, headers, body });
 
-  if (!reply.response) return { status: 'failed', message: '无法连接签到服务，请稍后重试' };
-  if (reply.response.status === 401) return { status: 'needs_auth', message: '登录已过期，请更新凭据' };
+  if (!reply.response) return finish('failed', '无法连接签到服务，请稍后重试');
+  if (reply.response.status === 401) return finish('needs_auth', '登录已过期，请更新凭据');
   if (isCaptchaReply(reply) || reply.response.status === 403 || reply.response.status === 429) {
-    return { status: 'needs_action', message: '站点要求验证或当前账号没有签到权限，请打开网站处理' };
+    return finish('needs_action', '站点要求验证或当前账号没有签到权限，请打开网站处理');
   }
   if (isNewApi && isRecord(reply.body)) {
     const message = reply.body.message;
     const already = hasDuplicateReason(reply) || (typeof message === 'string'
       && /^(?:今天已经签到|今日已签到|今天已签到|今日已完成签到|already checked in|already claimed)[！!。.]?$/i.test(message));
     if (already && (reply.response.ok || reply.response.status === 409)) {
-      return { status: 'already', message: '今天已经签到' };
+      return finish('already', '今天已经签到');
     }
   }
-  if (!reply.response.ok) return { status: 'failed', message: `签到接口返回 HTTP ${reply.response.status}，请检查接口配置` };
-  if (!reply.isJson) return { status: 'failed', message: '签到接口未返回 JSON，请检查接口路径' };
+  if (!reply.response.ok) return finish('failed', `签到接口返回 HTTP ${reply.response.status}，请检查接口配置`);
+  if (!reply.isJson) return finish('failed', '签到接口未返回 JSON，请检查接口路径');
 
   const successPath = isNewApi ? 'success' : config.successPath!;
   const successValue = isNewApi ? true : config.successValue;
   if (valueAtPath(reply.body, successPath) !== successValue) {
-    return { status: 'failed', message: '站点未确认签到完成，请检查成功判断配置或打开网站核实' };
+    return finish('failed', '站点未确认签到完成，请检查成功判断配置或打开网站核实');
   }
-  return { status: 'success', message: '站点已确认签到成功' };
+  return finish('success', '站点已确认签到成功');
 }
 
 async function executeAgentRouter(
@@ -425,8 +648,14 @@ async function executeAgentRouter(
   if (!reply.isJson || !reply.response.ok || !isRecord(reply.body)) {
     return { status: 'failed', message: 'AgentRouter 返回了无法识别的登录响应', credential };
   }
-  if (reply.body.success !== true || !isRecord(reply.body.data)) {
-    return { status: 'failed', message: 'AgentRouter 登录未成功，请检查账号密码', credential };
+  if (reply.body.success !== true) {
+    if (isInvalidCredentialMessage(reply.body.message)) {
+      return { status: 'needs_auth', message: 'AgentRouter 账号或密码不正确', credential };
+    }
+    return { status: 'failed', message: 'AgentRouter 登录未成功，请稍后重试', credential };
+  }
+  if (!isRecord(reply.body.data)) {
+    return { status: 'failed', message: 'AgentRouter 登录响应无法识别，请打开网站确认', credential };
   }
   if (reply.body.data.checked_in !== true) {
     return { status: 'needs_action', message: '登录已完成，但 AgentRouter 未确认签到奖励到账', credential };

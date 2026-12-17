@@ -81,6 +81,10 @@ export const api = {
     method: 'POST',
     body: JSON.stringify(siteIds ? { siteIds } : {}),
   }),
+  inspectModels: (baseUrl: string, apiKey: string) => request<{ models: { id: string }[] }>('/api/models/inspect', {
+    method: 'POST',
+    body: JSON.stringify({ baseUrl, apiKey }),
+  }),
   updateSettings: (input: Pick<Settings, 'autoEnabled' | 'dailyHour'>) => request<Settings>('/api/settings', {
     method: 'PUT',
     body: JSON.stringify(input),

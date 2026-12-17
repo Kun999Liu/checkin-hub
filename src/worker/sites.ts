@@ -1,5 +1,5 @@
 import type { Adapter, Mode, SiteRow } from './types';
-import { checkinConfigSchema, validatePublicSiteUrl, type CheckinConfig } from '../shared/checkin';
+import { checkinConfigSchema, protocolSupportsPassword, validatePublicSiteUrl, type CheckinConfig } from '../shared/checkin';
 
 const adapters: Record<string, Adapter> = {
   'https://xingchiapi.com': 'sub2api',
@@ -19,6 +19,17 @@ export function supportsBalance(site: SiteRow): boolean {
   if (site.adapter === 'sub2api') return true;
   const config = readCheckinConfig(site.checkin_config);
   return site.adapter === 'http' && ['sub2api', 'omniai', 'casa', 'jarvis', 'newapi'].includes(config?.protocol ?? '');
+}
+
+export function supportsPassword(site: Pick<SiteRow, 'adapter' | 'checkin_config'>): boolean {
+  if (site.adapter === 'agentrouter' || site.adapter === 'sub2api') return true;
+  if (site.adapter !== 'http') return false;
+  try {
+    const config = readCheckinConfig(site.checkin_config);
+    return Boolean(config && protocolSupportsPassword(config.protocol));
+  } catch {
+    return false;
+  }
 }
 
 export function resolveSite(value: string, mode: Mode, config?: CheckinConfig | null): { url: string; adapter: Adapter } {

@@ -163,6 +163,17 @@ test('Sub2API password login maps verification, 2FA and credential failures with
   assert.equal((await executeAdapter(target, account, businessFailure.request)).status, 'needs_auth');
 });
 
+test('Xingchi balance login explains the Turnstile token fallback', async () => {
+  const target = { ...site(), mode: 'account' as const };
+  const mock = mockRequests([json({ code: 400, message: 'turnstile verification failed', reason: 'TURNSTILE_VERIFICATION_FAILED' }, 400)]);
+  const result = await queryBalance(target, account, mock.request);
+  assert.equal(result.status, 'needs_action');
+  assert.match(result.message, /Turnstile/);
+  assert.match(result.message, /Bearer/);
+  assert.match(result.message, /auth_token/);
+  assert.equal(mock.calls.length, 1);
+});
+
 test('Sub2API password sessions refresh temporary tokens once without replacing the password', async () => {
   const mock = mockRequests([
     json(envelope({ access_token: 'first-access', refresh_token: 'first-refresh' })),

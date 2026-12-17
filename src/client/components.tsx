@@ -497,6 +497,7 @@ export function CredentialsModal({
   onClear: () => Promise<void>
 }) {
   const isAgentRouter = site.adapter === 'agentrouter'
+  const isXingchi = site.url === 'https://xingchiapi.com'
   const passwordAuthentication = supportsPasswordLogin(site)
   const flexibleAuthentication = site.checkinConfig?.protocol === 'newapi' || site.checkinConfig?.protocol === 'custom'
   const showKindSelector = flexibleAuthentication || (passwordAuthentication && !isAgentRouter)
@@ -565,7 +566,7 @@ export function CredentialsModal({
       {passwordAuthentication && (
         <div className="agentrouter-note" role="note">
           <CircleAlert size={16} />
-          <span>{isAgentRouter ? '使用账户密码重新登录后，奖励需站点返回确认。OAuth 账户或验证码等交互式登录请打开网站完成。' : '账号密码会加密保存，每次签到或查询余额前自动登录。若站点要求验证码或双重验证（如 Turnstile、TOTP），自动登录会提示需要手动处理，可在原站完成验证或改用登录令牌。'}</span>
+          <span>{isAgentRouter ? '使用账户密码重新登录后，奖励需站点返回确认。OAuth 账户或验证码等交互式登录请打开网站完成。' : isXingchi ? '星驰 API 当前启用 Turnstile，账号密码无法自动登录。请在星驰登录后选择 Bearer，将本地存储中的 auth_token 粘贴到凭据中；可同时填写 refresh_token。' : '账号密码会加密保存，每次签到或查询余额前自动登录。若站点要求验证码或双重验证（如 Turnstile、TOTP），自动登录会提示需要手动处理，可在原站完成验证或改用登录令牌。'}</span>
         </div>
       )}
       <form className="modal-form" onSubmit={submit}>
@@ -588,7 +589,7 @@ export function CredentialsModal({
             <input id="credential-username" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" placeholder={`用于登录 ${site.name} 的邮箱或账号`} autoFocus />
             <label className="field-label" htmlFor="credential-password">账户密码</label>
             <input id="credential-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" placeholder="输入账户密码" />
-            <p className="field-help">{isAgentRouter ? '账户信息用于签到时重新登录。若你通过第三方 OAuth 登录，请打开站点完成登录奖励。' : '系统会在每次操作前用此账号重新登录，不再依赖你手动维护 auth_token。若站点启用验证码或双重验证，请打开原站处理，或改用登录令牌。'}</p>
+            <p className="field-help">{isAgentRouter ? '账户信息用于签到时重新登录。若你通过第三方 OAuth 登录，请打开站点完成登录奖励。' : isXingchi ? '星驰当前启用了 Turnstile，密码无法用于后台自动刷新。请在原站登录后切换为 Bearer，并复制 auth_token。' : '系统会在每次操作前用此账号重新登录，不再依赖你手动维护 auth_token。若站点启用验证码或双重验证，请打开原站处理，或改用登录令牌。'}</p>
             <a className="credential-open-link" href={site.url} target="_blank" rel="noopener noreferrer">打开 {site.name} <ArrowUpRight size={13} /></a>
           </>
         ) : (

@@ -107,6 +107,16 @@ test('password-capable sites default to the account password form with a fallbac
   assert.match(newApi, /<option value="cookie">登录 Cookie<\/option>/);
 });
 
+test('Xingchi password form explains the required token fallback', () => {
+  const markup = renderToStaticMarkup(createElement(CredentialsModal, {
+    site: { ...site, name: '星驰 API', url: 'https://xingchiapi.com', credentialKind: 'password' },
+    busy: false, onClose() {}, onSave: async () => {}, onClear: async () => {},
+  }));
+  assert.match(markup, /星驰 API 当前启用 Turnstile/);
+  assert.match(markup, /切换为 Bearer/);
+  assert.match(markup, /复制 auth_token/);
+});
+
 test('custom HTTP credentials keep token and cookie choices without a password option', () => {
   const markup = renderToStaticMarkup(createElement(CredentialsModal, {
     site: {

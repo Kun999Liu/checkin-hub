@@ -164,6 +164,13 @@ function isInvalidCredentialMessage(value: unknown): boolean {
     && /(?:用户名|账号|邮箱|密码).{0,16}(?:错误|不正确|无效)|invalid (?:email|password|credentials)|incorrect (?:email|password|username)|wrong password|(?:user|account) (?:has been |is )?banned|用户已被封禁/i.test(value);
 }
 
+function verificationRequiredMessage(base: string): string {
+  if (base === 'https://xingchiapi.com') {
+    return '星驰 API 启用了 Turnstile，账号密码无法自动登录。请改用 Bearer 令牌：在星驰登录后，凭据设置选择 Bearer，粘贴 auth_token（可选 refresh_token），再刷新余额或签到。';
+  }
+  return '站点要求验证码或额外验证，请打开网站完成登录';
+}
+
 function responseCookies(reply: ApiReply): string[] {
   const response = reply.response;
   if (!response) return [];
@@ -220,7 +227,7 @@ async function createSub2ApiContext(
     return { ok: false, result: { status: 'needs_action', message: '站点要求双重验证，请打开网站完成登录', credential } };
   }
   if (isCaptchaReply(reply) || reply.response.status === 403 || reply.response.status === 429) {
-    return { ok: false, result: { status: 'needs_action', message: '站点要求验证码或额外验证，请打开网站完成登录', credential } };
+    return { ok: false, result: { status: 'needs_action', message: verificationRequiredMessage(base), credential } };
   }
   if (reply.response.status === 401) {
     return { ok: false, result: { status: 'needs_auth', message: '账号或密码不正确', credential } };

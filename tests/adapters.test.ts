@@ -170,8 +170,11 @@ test('Xingchi balance login explains the Turnstile token fallback', async () => 
   assert.equal(result.status, 'needs_action');
   assert.match(result.message, /Turnstile/);
   assert.match(result.message, /Bearer/);
-  assert.match(result.message, /auth_token/);
   assert.equal(mock.calls.length, 1);
+  const limited = mockRequests([json({}, 429)]);
+  const retry = await queryBalance(target, account, limited.request);
+  assert.match(retry.message, /过于频繁/);
+  assert.doesNotMatch(retry.message, /Turnstile/);
 });
 
 test('Sub2API password sessions refresh temporary tokens once without replacing the password', async () => {

@@ -50,7 +50,7 @@ test('check-in result keeps the balance captured before execution', () => {
 
 test('site card keeps the latest pre-check-in balance visible', () => {
   const markup = renderToStaticMarkup(createElement(SiteCard, {
-    site: { ...site, mode: 'checkin', lastCheckinBalance: { siteId: site.id, status: 'success', message: 'captured', value: 35, currency: 'USD', checkedAt: '2026-12-17T01:00:00.000Z' } },
+    site: { ...site, mode: 'checkin', lastRunAt: '2026-12-17T01:00:00.000Z', lastCheckinBalance: { siteId: site.id, status: 'success', message: 'captured', value: 35, currency: 'USD', checkedAt: '2026-12-17T01:00:00.000Z' } },
     busy: false, running: false, refreshingBalance: false,
     onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
   }));
@@ -60,7 +60,7 @@ test('site card keeps the latest pre-check-in balance visible', () => {
     busy: false, running: false, refreshingBalance: false,
     onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
   }));
-  assert.match(empty, /最近签到前余额 尚未记录/);
+  assert.doesNotMatch(empty, /最近签到前余额/);
 });
 
 test('configured sites expose a clear safe link to open the provider directly', () => {
@@ -122,7 +122,7 @@ test('password logins blocked by interactive verification are not marked automat
 
 test('site card directs blocked password logins to token setup', () => {
   const markup = renderToStaticMarkup(createElement(SiteCard, {
-    site: { ...site, name: '星驰 API', url: 'https://xingchiapi.com', mode: 'checkin', credentialKind: 'password' },
+    site: { ...site, name: '星驰 API', url: 'https://xingchiapi.com', mode: 'checkin', credentialKind: 'password', lastRunAt: '2026-12-17T01:00:00.000Z' },
     busy: false, running: false, refreshingBalance: false,
     onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
   }));

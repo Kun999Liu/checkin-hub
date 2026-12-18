@@ -1002,7 +1002,7 @@ function App() {
               })}
             </div>
           ) : (
-            <EmptyState icon={<CalendarClock size={23} />} title="还没有可运行的站点" body="添加支持的签到站点并配置凭据后，就能在这里安排自动任务。" action={<button type="button" className="button button-outline" onClick={() => setSection('overview')}>添加签到站点 <ArrowRight size={15} /></button>} />
+            <EmptyState icon={<CalendarClock size={23} />} title="还没有可运行的站点" body="添加支持的签到站点并配置凭据后，就能在这里安排自动任务。" action={<button type="button" className="button button-outline" onClick={() => setDialog({ type: 'site', site: null })}>添加签到站点 <Plus size={15} /></button>} />
           )}
         </section>
 

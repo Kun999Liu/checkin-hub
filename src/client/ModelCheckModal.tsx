@@ -29,7 +29,7 @@ export function ModelCheckModal({ onClose }: { onClose: () => void }) {
     <Modal open title="检测上游模型" onClose={onClose} className="model-check-modal">
       <div className="modal-heading">
         <span className="modal-icon"><Globe2 size={19} /></span>
-        <div><h2>检测上游模型</h2><p>查询 OpenAI 兼容接口可用的模型 ID</p></div>
+        <div><h2 id="modal-title">检测上游模型</h2><p>查询 OpenAI 兼容接口可用的模型 ID</p></div>
         <button type="button" className="icon-button modal-close" aria-label="关闭模型检测" onClick={onClose}><X size={17} /></button>
       </div>
 

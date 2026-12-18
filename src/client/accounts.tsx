@@ -43,7 +43,7 @@ export function AccountModal({ user, busy, onClose, onSave }: {
     <Modal open title="账户设置" onClose={() => { if (!busy) onClose() }}>
       <div className="modal-heading">
         <span className="modal-icon"><KeyRound size={19} /></span>
-        <div><h2>账户设置</h2><p>{user.username} · {user.role === 'admin' ? '管理员' : '会员'}</p></div>
+        <div><h2 id="modal-title">账户设置</h2><p>{user.username} · {user.role === 'admin' ? '管理员' : '会员'}</p></div>
         <button type="button" className="icon-button modal-close" onClick={onClose} disabled={busy} aria-label="关闭"><X size={19} /></button>
       </div>
       <form className="modal-form" onSubmit={submit}>
@@ -104,7 +104,7 @@ function UserEditorModal({ action, busy, onClose, onSave }: {
     <Modal open title={title} onClose={() => { if (!busy) onClose() }}>
       <div className="modal-heading">
         <span className="modal-icon"><Users size={19} /></span>
-        <div><h2>{title}</h2>{action.type !== 'create' && <p>{action.user.username}</p>}</div>
+        <div><h2 id="modal-title">{title}</h2>{action.type !== 'create' && <p>{action.user.username}</p>}</div>
         <button type="button" className="icon-button modal-close" onClick={onClose} disabled={busy} aria-label="关闭"><X size={19} /></button>
       </div>
       <form className="modal-form" onSubmit={submit}>

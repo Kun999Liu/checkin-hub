@@ -82,7 +82,6 @@ export function StatusPill({ status }: { status: string | null | undefined }) {
 
 export function Modal({
   open,
-  title,
   onClose,
   children,
   className = '',
@@ -108,7 +107,7 @@ export function Modal({
   return (
     <dialog
       ref={dialogRef}
-      aria-label={title}
+      aria-labelledby="modal-title"
       className={`modal ${className}`}
       onCancel={(event) => {
         event.preventDefault()
@@ -227,6 +226,7 @@ export function SiteCard({
       <div className="site-message">
         {site.mode === 'bookmark'
           ? '快捷入口，不参与每日签到。'
+          : needsInteractiveVerification ? '密码登录需要完成原站验证，请改用 Bearer 令牌。'
           : site.mode === 'account' ? (site.credentialKind === 'password' ? '查询此账户的可用余额，执行前自动登录。' : '查询此账户的可用余额。')
           : site.lastMessage
             ? `${!site.todayStatus && site.lastRunAt ? `上次运行 ${formatDate(site.lastRunAt)} · ` : ''}${site.lastMessage}`
@@ -257,7 +257,7 @@ export function SiteCard({
           </p>
           {balanceIsQuota && <span className="balance-unit-note">单位按站点原始额度显示</span>}
           {balance && !hasBalance && !refreshingBalance && <span className="balance-checked">查询于 {formatDate(balance.checkedAt)}</span>}
-          {site.mode !== 'account' && <CheckinBeforeBalance balance={site.lastCheckinBalance} label="最近签到前余额" emptyLabel="尚未记录" />}
+          {site.mode !== 'account' && site.lastRunAt && <CheckinBeforeBalance balance={site.lastCheckinBalance} label="最近签到前余额" emptyLabel="尚未记录" />}
         </div>
       )}
       {site.credentialConfigured && site.credentialKind !== 'password' && site.credentialExpiresAt && (
@@ -433,7 +433,7 @@ export function SiteEditorModal({
       <div className="modal-heading">
         <span className="modal-icon"><Globe2 size={19} /></span>
         <div>
-          <h2>{site ? '编辑网站' : '添加网站'}</h2>
+          <h2 id="modal-title">{site ? '编辑网站' : '添加网站'}</h2>
           <p>管理站点信息和签到方式。</p>
         </div>
         <button type="button" className="icon-button modal-close" onClick={onClose} aria-label="关闭">
@@ -585,7 +585,7 @@ export function CredentialsModal({
       <div className="modal-heading">
         <span className="modal-icon"><KeyRound size={19} /></span>
         <div>
-          <h2>配置凭据</h2>
+          <h2 id="modal-title">配置凭据</h2>
           <p>{site.name}</p>
         </div>
         <button type="button" className="icon-button modal-close" onClick={onClose} aria-label="关闭">

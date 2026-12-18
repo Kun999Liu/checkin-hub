@@ -47,7 +47,7 @@ import type { Balance, CheckinResult, Dashboard, Session, Site, SiteInput } from
 
 type Section = 'overview' | 'history' | 'automation' | 'users'
 type SiteFilter = 'all' | 'checkin' | 'account' | 'bookmark' | 'attention' | 'completed'
-type BatchRun = { siteIds: string[]; results: CheckinResult[] | null; balancesBefore: Record<string, Balance | null> }
+type BatchRun = { siteIds: string[]; results: CheckinResult[] | null; balancesBefore: Record<string, Balance | null>; loadingBalanceBefore: boolean }
 type DialogState =
   | { type: 'site'; site: Site | null }
   | { type: 'credentials'; site: Site }
@@ -525,13 +525,13 @@ function App() {
     const targets = site ? [site] : retryOnly ? retryableSites : pendingSites
     if (!targets.length) return
     const generation = workspaceGeneration.current
+    const balanceTargets = targets.filter((target) => target.balanceSupported && target.credentialConfigured)
     checkinRef.current = true
-    setBatchRun({ siteIds: targets.map((target) => target.id), results: null, balancesBefore: {} })
+    setBatchRun({ siteIds: targets.map((target) => target.id), results: null, balancesBefore: {}, loadingBalanceBefore: balanceTargets.length > 0 })
     setBatchPanelOpen(true)
     setBusyAction(site ? `checkin:${site.id}` : 'checkin:all')
     setAppError('')
     try {
-      const balanceTargets = targets.filter((target) => target.balanceSupported && target.credentialConfigured)
       if (balanceTargets.length) {
         try {
           const response = await api.refreshBalances(balanceTargets.map((target) => target.id))
@@ -547,6 +547,7 @@ function App() {
           if (isUnauthorized(error)) throw error
         }
       }
+      setBatchRun((current) => current ? { ...current, loadingBalanceBefore: false } : current)
       const response = await api.checkin(targets.map((target) => target.id))
       if (generation !== workspaceGeneration.current) return
       const results = targets.map((target) => response.results.find((result) => result.siteId === target.id) ?? {
@@ -796,8 +797,8 @@ function App() {
         {batchRun && (
           <details className="batch-panel" open={batchPanelOpen} onToggle={(event) => setBatchPanelOpen(event.currentTarget.open)}>
             <summary className="batch-summary">
-              <span>{batchRun.results ? <CheckCheck size={17} /> : <LoaderCircle size={17} className={busyAction?.startsWith('checkin') ? 'spin' : ''} />}{batchRun.results ? '本次签到结果' : busyAction?.startsWith('checkin') ? '签到进行中' : '运行结果待核实'}</span>
-              <span role="status">{settledBatchIds.size} / {batchRun.siteIds.length} 已返回结果</span>
+              <span>{batchRun.results ? <CheckCheck size={17} /> : <LoaderCircle size={17} className={busyAction?.startsWith('checkin') ? 'spin' : ''} />}{batchRun.results ? '本次签到结果' : batchRun.loadingBalanceBefore ? '正在查询签到前余额' : busyAction?.startsWith('checkin') ? '签到进行中' : '运行结果待核实'}</span>
+              <span role="status">{batchRun.loadingBalanceBefore ? '读取余额中' : settledBatchIds.size + ' / ' + batchRun.siteIds.length + ' 已返回结果'}</span>
               <ChevronRight size={16} className="batch-chevron" />
             </summary>
             <div className="batch-result-list">
@@ -809,7 +810,7 @@ function App() {
                   <div className="batch-result-row" key={id}>
                     <div>
                       <strong>{site?.name ?? '网站已移除'}</strong>
-                      <p>{result?.message ?? (busyAction?.startsWith('checkin') ? '正在等待本次请求返回结果' : '请查看运行记录核实状态')}</p>
+                      <p>{result?.message ?? (batchRun.loadingBalanceBefore ? '签到开始前正在刷新可用余额' : busyAction?.startsWith('checkin') ? '正在等待本次请求返回结果' : '请查看运行记录核实状态')}</p>
                       {site?.balanceSupported && <CheckinBeforeBalance balance={balanceBefore ?? null} />}
                     </div>
                     <StatusPill status={result?.status ?? (busyAction?.startsWith('checkin') ? (site?.status === 'running' ? 'running' : '等待结果') : 'needs_action')} />

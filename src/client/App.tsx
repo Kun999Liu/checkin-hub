@@ -32,6 +32,7 @@ import { ModelCheckModal } from './ModelCheckModal'
 import { isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresPasswordLogin } from './site-state'
 import {
   ConfirmModal,
+  CheckinBeforeBalance,
   CredentialsModal,
   EmptyState,
   formatDateLong,
@@ -42,11 +43,11 @@ import {
   siteProtocolLabel,
   isCheckinSite,
 } from './components'
-import type { CheckinResult, Dashboard, Session, Site, SiteInput } from './types'
+import type { Balance, CheckinResult, Dashboard, Session, Site, SiteInput } from './types'
 
 type Section = 'overview' | 'history' | 'automation' | 'users'
 type SiteFilter = 'all' | 'checkin' | 'account' | 'bookmark' | 'attention' | 'completed'
-type BatchRun = { siteIds: string[]; results: CheckinResult[] | null }
+type BatchRun = { siteIds: string[]; results: CheckinResult[] | null; balancesBefore: Record<string, Balance | null> }
 type DialogState =
   | { type: 'site'; site: Site | null }
   | { type: 'credentials'; site: Site }
@@ -525,11 +526,27 @@ function App() {
     if (!targets.length) return
     const generation = workspaceGeneration.current
     checkinRef.current = true
-    setBatchRun({ siteIds: targets.map((target) => target.id), results: null })
+    setBatchRun({ siteIds: targets.map((target) => target.id), results: null, balancesBefore: {} })
     setBatchPanelOpen(true)
     setBusyAction(site ? `checkin:${site.id}` : 'checkin:all')
     setAppError('')
     try {
+      const balanceTargets = targets.filter((target) => target.balanceSupported && target.credentialConfigured)
+      if (balanceTargets.length) {
+        try {
+          const response = await api.refreshBalances(balanceTargets.map((target) => target.id))
+          if (generation !== workspaceGeneration.current) return
+          const balancesBefore = Object.fromEntries(response.results.map((balance) => [balance.siteId, balance]))
+          setBatchRun((current) => current ? { ...current, balancesBefore } : current)
+          setDashboard((current) => current ? {
+            ...current,
+            sites: current.sites.map((item) => balancesBefore[item.id] ? { ...item, balance: balancesBefore[item.id] } : item),
+          } : current)
+        } catch (error) {
+          if (generation !== workspaceGeneration.current) return
+          if (isUnauthorized(error)) throw error
+        }
+      }
       const response = await api.checkin(targets.map((target) => target.id))
       if (generation !== workspaceGeneration.current) return
       const results = targets.map((target) => response.results.find((result) => result.siteId === target.id) ?? {
@@ -787,11 +804,13 @@ function App() {
               {batchRun.siteIds.map((id) => {
                 const site = sites.find((item) => item.id === id)
                 const result = batchResults.find((item) => item.siteId === id)
+                const balanceBefore = batchRun.balancesBefore[id]
                 return (
                   <div className="batch-result-row" key={id}>
                     <div>
                       <strong>{site?.name ?? '网站已移除'}</strong>
                       <p>{result?.message ?? (busyAction?.startsWith('checkin') ? '正在等待本次请求返回结果' : '请查看运行记录核实状态')}</p>
+                      {site?.balanceSupported && <CheckinBeforeBalance balance={balanceBefore ?? null} />}
                     </div>
                     <StatusPill status={result?.status ?? (busyAction?.startsWith('checkin') ? (site?.status === 'running' ? 'running' : '等待结果') : 'needs_action')} />
                     {site && result?.status === 'failed' && (

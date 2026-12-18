@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { CredentialsModal, SiteCard } from '../src/client/components.tsx';
+import { CheckinBeforeBalance, CredentialsModal, SiteCard } from '../src/client/components.tsx';
 import { isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, supportsPasswordLogin } from '../src/client/site-state.ts';
 import { HistoryPanel } from '../src/client/HistoryPanel.tsx';
 import type { Site } from '../src/client/types.ts';
@@ -35,6 +35,16 @@ test('site cards display balances rounded to exactly two decimal places', () => 
     assert.equal(markup.match(/<span class="balance-number">([^<]+)<\/span>/)?.[1], expected.replace(/ 额度$/, ''));
     assert.equal(markup.includes('<span class="balance-unit">额度</span>'), currency === 'quota');
   }
+});
+
+test('check-in result keeps the balance captured before execution', () => {
+  const markup = renderToStaticMarkup(createElement(CheckinBeforeBalance, {
+    balance: { siteId: site.id, status: 'success', message: 'updated', value: 12.5, currency: 'USD', checkedAt: '2026-12-17T01:00:00.000Z' },
+  }));
+  assert.match(markup, /签到前余额 \$12\.50/);
+  assert.match(markup, /更新于/);
+  const unavailable = renderToStaticMarkup(createElement(CheckinBeforeBalance, { balance: null }));
+  assert.match(unavailable, /签到前余额 未能获取/);
 });
 
 test('configured sites expose a clear safe link to open the provider directly', () => {

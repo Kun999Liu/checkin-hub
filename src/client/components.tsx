@@ -22,7 +22,7 @@ import {
 import type { FormEvent, MouseEvent, ReactNode } from 'react'
 import { checkinConfigSchema, validatePublicSiteUrl } from '../shared/checkin'
 import type { CheckinConfig, CheckinProtocol } from '../shared/checkin'
-import type { Run, Site, SiteInput, SiteMode } from './types'
+import type { Balance, Run, Site, SiteInput, SiteMode } from './types'
 import { needsSiteAttention, supportsPasswordLogin } from './site-state'
 
 const protocolLabels: Record<CheckinProtocol, string> = {
@@ -46,9 +46,16 @@ export function isCheckinSite(site: Site) {
   return site.mode === 'checkin' || site.mode === 'login'
 }
 
-function formatBalanceValue(value: number, currency: 'USD' | 'quota') {
+export function formatBalanceValue(value: number, currency: 'USD' | 'quota') {
   if (currency === 'quota') return new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
+}
+
+export function CheckinBeforeBalance({ balance }: { balance: Balance | null }) {
+  const detail = balance?.status === 'success' && typeof balance.value === 'number' && balance.currency
+    ? formatBalanceValue(balance.value, balance.currency) + ' · 更新于 ' + formatDate(balance.checkedAt)
+    : '未能获取'
+  return <p className="checkin-before-balance">签到前余额 {detail}</p>
 }
 
 const statusDetails: Record<string, { label: string; tone: string; icon: typeof CircleDashed }> = {

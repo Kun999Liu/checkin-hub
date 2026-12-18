@@ -676,6 +676,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .batch-result-row > div { flex: 1; min-width: 0; }
 .batch-result-row strong { display: block; overflow: hidden; color: #31545b; font-size: 11px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .batch-result-row p { margin: 4px 0 0; color: #7e9094; font-size: 10px; line-height: 1.45; overflow-wrap: anywhere; }
+.batch-result-row .checkin-before-balance { color: #168078; font-weight: 600; }
 .batch-result-row .text-action { min-height: 36px; padding: 0 7px; color: #a34e48; }
 
 .site-toolbar { align-items: flex-start; flex-wrap: wrap; gap: 10px; }

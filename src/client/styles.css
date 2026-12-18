@@ -353,6 +353,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .automation-site-status { margin-left: auto; }
 .inline-ready, .inline-warning { display: inline-flex; align-items: center; gap: 4px; color: #498373; font-size: 9px; white-space: nowrap; }
 .inline-warning { color: #a47a43; }
+.automation-token-action { flex: 0 0 auto; min-height: 36px; padding: 0 5px; color: #14766c; font-size: 10px; }
 .automation-site-unavailable { background: #fcfdfc; }
 .automation-note { display: flex; align-items: flex-start; gap: 9px; margin-top: -12px; padding: 11px 13px; border: 1px solid #e9ece7; border-radius: 9px; color: #8a8a76; background: #fbfaf5; }
 .automation-note > svg { flex: 0 0 auto; margin-top: 1px; color: #9a936c; }
@@ -609,6 +610,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .automation-site-status { display: block; grid-column: 2; margin-left: 0; }
   .automation-site-status > span { font-size: 10px; }
   .automation-site-row .switch { grid-column: 3; grid-row: 1 / span 2; margin-left: auto; }
+  .automation-token-action { grid-column: 2; grid-row: 3; justify-self: start; min-height: 34px; }
   .automation-note { margin-top: -8px; }
   .automation-note p { font-size: 11px; }
   .history-list { padding: 0 13px; }

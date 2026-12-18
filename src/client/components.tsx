@@ -23,7 +23,7 @@ import type { FormEvent, MouseEvent, ReactNode } from 'react'
 import { checkinConfigSchema, validatePublicSiteUrl } from '../shared/checkin'
 import type { CheckinConfig, CheckinProtocol } from '../shared/checkin'
 import type { Balance, Run, Site, SiteInput, SiteMode } from './types'
-import { needsSiteAttention, supportsPasswordLogin } from './site-state'
+import { needsSiteAttention, requiresInteractiveVerification, supportsPasswordLogin } from './site-state'
 
 const protocolLabels: Record<CheckinProtocol, string> = {
   sub2api: 'Sub2API',
@@ -161,6 +161,7 @@ export function SiteCard({
   const currentStatus = site.todayStatus ?? (site.status === 'running' ? 'running' : 'idle')
   const isRunning = running || site.status === 'running'
   const attention = needsSiteAttention(site)
+  const needsInteractiveVerification = requiresInteractiveVerification(site)
   const isDone = currentStatus === 'success' || currentStatus === 'already'
   const balance = site.balance
   const hasBalance = balance?.status === 'success' && typeof balance.value === 'number' && Number.isFinite(balance.value) && balance.currency
@@ -272,23 +273,34 @@ export function SiteCard({
           </button>
         )}
         {isCheckinSite(site) && site.credentialConfigured && (
-          <button
-            type="button"
-            className="button button-primary button-small site-card-primary"
-            onClick={() => onCheckin(site)}
-            disabled={busy || isRunning || queued || !site.enabled}
-            title={!site.enabled ? '先启用此站点' : undefined}
-          >
-            {isRunning ? <LoaderCircle className="spin" size={15} /> : queued ? <Clock3 size={15} /> : isDone ? <Check size={15} /> : <Play size={14} fill="currentColor" />}
-            {isRunning ? '运行中' : queued ? '等待结果' : isDone ? '今日已完成' : site.mode === 'login' ? '领取奖励' : '立即签到'}
-          </button>
+          needsInteractiveVerification ? (
+            <button type="button" className="button button-primary button-small site-card-primary" onClick={() => onCredentials(site)} disabled={busy}>
+              <KeyRound size={15} />改用令牌
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="button button-primary button-small site-card-primary"
+              onClick={() => onCheckin(site)}
+              disabled={busy || isRunning || queued || !site.enabled}
+              title={!site.enabled ? '先启用此站点' : undefined}
+            >
+              {isRunning ? <LoaderCircle className="spin" size={15} /> : queued ? <Clock3 size={15} /> : isDone ? <Check size={15} /> : <Play size={14} fill="currentColor" />}
+              {isRunning ? '运行中' : queued ? '等待结果' : isDone ? '今日已完成' : site.mode === 'login' ? '领取奖励' : '立即签到'}
+            </button>
+          )
         )}
         {site.mode === 'account' && !site.credentialConfigured && (
           <button type="button" className="button button-primary button-small site-card-primary" onClick={() => onCredentials(site)} disabled={busy}>
             <KeyRound size={15} />配置凭据
           </button>
         )}
-        {site.mode === 'account' && site.credentialConfigured && (
+        {site.mode === 'account' && site.credentialConfigured && needsInteractiveVerification && (
+          <button type="button" className="button button-primary button-small site-card-primary" onClick={() => onCredentials(site)} disabled={busy}>
+            <KeyRound size={15} />改用令牌
+          </button>
+        )}
+        {site.mode === 'account' && site.credentialConfigured && !needsInteractiveVerification && (
           <button type="button" className="button button-primary button-small site-card-primary" onClick={() => onRefreshBalance(site)} disabled={busy || !site.enabled || !site.credentialConfigured}>
             <RefreshCw size={14} className={refreshingBalance ? 'spin' : undefined} />{refreshingBalance ? '查询中' : '刷新余额'}
           </button>

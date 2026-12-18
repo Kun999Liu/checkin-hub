@@ -29,7 +29,7 @@ import { ApiError, api } from './api'
 import { AccountModal, UserManagement } from './accounts'
 import { HistoryPanel } from './HistoryPanel'
 import { ModelCheckModal } from './ModelCheckModal'
-import { isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresPasswordLogin } from './site-state'
+import { isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, requiresPasswordLogin } from './site-state'
 import {
   ConfirmModal,
   CheckinBeforeBalance,
@@ -401,13 +401,15 @@ function App() {
   const completedToday = sites.filter((site) => site.enabled && isSiteComplete(site)).length
   const needsAttention = sites.filter((site) => needsSiteAttention(site)).length
   const automaticCount = sites.filter((site) => site.enabled && site.autoEnabled && site.credentialConfigured && isCheckinSite(site)
-    && (!requiresPasswordLogin(site) || site.credentialKind === 'password')).length
+    && (!requiresPasswordLogin(site) || site.credentialKind === 'password') && !requiresInteractiveVerification(site)).length
+  const blockedAutomationCount = sites.filter((site) => site.enabled && site.autoEnabled && isCheckinSite(site)
+    && requiresInteractiveVerification(site)).length
   const enabledCheckinCount = sites.filter((site) => site.enabled && isCheckinSite(site)).length
   const canRefreshBalances = sites.some((site) => site.enabled && site.balanceSupported && site.credentialConfigured)
   const runs = dashboard?.runs ?? []
   const actionBusy = busyAction !== null
   const readySites = sites.filter((site) => site.enabled && isCheckinSite(site) && site.credentialConfigured && site.status !== 'running'
-    && (!requiresPasswordLogin(site) || site.credentialKind === 'password'))
+    && (!requiresPasswordLogin(site) || site.credentialKind === 'password') && !requiresInteractiveVerification(site))
   const pendingSites = readySites.filter((site) => !isSiteComplete(site))
   const retryableSites = readySites.filter((site) => site.todayStatus === 'failed')
   const batchResults = batchRun?.results ?? []
@@ -963,13 +965,18 @@ function App() {
         <section className="section-block automation-sites-section">
           <div className="section-heading-row">
             <div><h2>选择自动签到站点</h2></div>
-            <span className="selection-count">{automaticCount} 个已选择</span>
+            <span className="selection-count">{automaticCount} 个可运行{blockedAutomationCount ? ' · ' + blockedAutomationCount + ' 个需改用令牌' : ''}</span>
           </div>
           {automatableSites.length > 0 ? (
             <div className="automation-site-list">
               {automatableSites.map((site) => {
                 const needsPassword = requiresPasswordLogin(site) && site.credentialKind !== 'password'
-                const unavailable = !site.enabled || !site.credentialConfigured || needsPassword
+                const needsVerification = requiresInteractiveVerification(site)
+                const unavailable = !site.enabled || !site.credentialConfigured || needsPassword || needsVerification
+                const statusMessage = !site.enabled ? '站点已停用'
+                  : needsVerification ? '密码登录需要验证，请改用令牌'
+                    : needsPassword ? '请配置账户密码'
+                      : !site.credentialConfigured ? '请先配置凭据' : null
                 return (
                   <div className={`automation-site-row ${unavailable ? 'automation-site-unavailable' : ''}`} key={site.id}>
                     <div className="automation-site-mark">{site.name.slice(0, 1).toUpperCase()}</div>
@@ -978,15 +985,16 @@ function App() {
                       <span>{site.mode === 'login' ? '登录奖励' : '每日签到'} · {siteProtocolLabel(site)}</span>
                     </div>
                     <div className="automation-site-status">
-                      {unavailable ? <span className="inline-warning">{!site.enabled ? '站点已停用' : needsPassword ? '请配置账户密码' : '请先配置凭据'}</span> : <span className="inline-ready"><CheckCheck size={13} /> 可自动运行</span>}
+                      {statusMessage ? <span className="inline-warning">{statusMessage}</span> : <span className="inline-ready"><CheckCheck size={13} /> 可自动运行</span>}
                     </div>
+                    {needsVerification && <button type="button" className="text-action automation-token-action" onClick={() => setDialog({ type: 'credentials', site })} disabled={actionBusy}>改用令牌</button>}
                     <button
                       type="button"
                       className={`switch ${site.autoEnabled ? 'switch-on' : ''}`}
                       role="switch"
                       aria-checked={site.autoEnabled}
                       aria-label={`${site.name}自动任务`}
-                      disabled={actionBusy || unavailable}
+                      disabled={actionBusy || (unavailable && !site.autoEnabled)}
                       onClick={() => void updateSite(site, { autoEnabled: !site.autoEnabled })}
                     ><span /></button>
                   </div>

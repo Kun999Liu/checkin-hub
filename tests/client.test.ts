@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CheckinBeforeBalance, CredentialsModal, SiteCard } from '../src/client/components.tsx';
-import { isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, supportsPasswordLogin } from '../src/client/site-state.ts';
+import { isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin } from '../src/client/site-state.ts';
 import { HistoryPanel } from '../src/client/HistoryPanel.tsx';
 import type { Site } from '../src/client/types.ts';
 
@@ -87,6 +87,7 @@ test('attention filtering distinguishes disabled sites, bookmarks, authorization
   assert.equal(needsSiteAttention({ ...site, credentialExpiresAt: '2026-12-15T00:00:00Z' }, now), true);
   assert.equal(needsSiteAttention({ ...site, credentialExpiresAt: '2026-12-15T00:00:00Z', hasRefreshToken: true }, now), false);
   assert.equal(needsSiteAttention({ ...site, mode: 'checkin', todayStatus: 'failed' }, now), true);
+  assert.equal(needsSiteAttention({ ...site, url: 'https://xingchiapi.com', mode: 'checkin', credentialKind: 'password' }, now), true);
   assert.equal(needsSiteAttention({ ...site, balance: { siteId: site.id, status: 'failed', value: null, currency: null, message: '连接失败', checkedAt: '2026-12-16T00:00:00Z' } }, now), true);
   assert.equal(isSiteComplete({ ...site, mode: 'account', todayStatus: 'success' }), false);
   assert.equal(isSiteComplete({ ...site, mode: 'checkin', todayStatus: 'already' }), true);
@@ -108,6 +109,33 @@ test('password credentials show account login state without token expiry warning
   assert.equal(supportsPasswordLogin({ adapter: 'http', checkinConfig: { protocol: 'newapi' } }), true);
   assert.equal(supportsPasswordLogin({ adapter: 'http', checkinConfig: { protocol: 'custom' } }), false);
   assert.equal(supportsPasswordLogin({ adapter: 'none', checkinConfig: null }), false);
+});
+
+test('password logins blocked by interactive verification are not marked automation ready', () => {
+  for (const url of ['https://xingchiapi.com', 'https://openminds.one', 'https://jarvisai.to']) {
+    assert.equal(requiresInteractiveVerification({ url, credentialKind: 'password' }), true);
+    assert.equal(requiresInteractiveVerification({ url, credentialKind: 'bearer' }), false);
+  }
+  assert.equal(requiresInteractiveVerification({ url: 'https://sub.omniai.cc', credentialKind: 'password' }), false);
+  assert.equal(requiresInteractiveVerification({ url: 'https://xingchiapi.com', credentialKind: 'bearer' }), false);
+});
+
+test('site card directs blocked password logins to token setup', () => {
+  const markup = renderToStaticMarkup(createElement(SiteCard, {
+    site: { ...site, name: '星驰 API', url: 'https://xingchiapi.com', mode: 'checkin', credentialKind: 'password' },
+    busy: false, running: false, refreshingBalance: false,
+    onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
+  }));
+  assert.match(markup, /改用令牌/);
+  assert.doesNotMatch(markup, /立即签到/);
+
+  const accountMarkup = renderToStaticMarkup(createElement(SiteCard, {
+    site: { ...site, url: 'https://xingchiapi.com', credentialKind: 'password' },
+    busy: false, running: false, refreshingBalance: false,
+    onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
+  }));
+  assert.match(accountMarkup, /改用令牌/);
+  assert.doesNotMatch(accountMarkup, /刷新余额/);
 });
 
 test('password-capable sites default to the account password form with a fallback selector', () => {

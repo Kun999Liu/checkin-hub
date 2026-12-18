@@ -26,10 +26,20 @@ export function requiresPasswordLogin(site: Pick<Site, 'adapter'>) {
   return site.adapter === 'agentrouter'
 }
 
+export function requiresInteractiveVerification(site: Pick<Site, 'url' | 'credentialKind'>) {
+  if (site.credentialKind !== 'password') return false
+  try {
+    return ['https://xingchiapi.com', 'https://openminds.one', 'https://jarvisai.to'].includes(new URL(site.url).origin)
+  } catch {
+    return false
+  }
+}
+
 export function needsSiteAttention(site: Site, now = Date.now()) {
   if (!site.enabled || site.mode === 'bookmark') return false
   return !site.credentialConfigured
     || (requiresPasswordLogin(site) && site.credentialKind !== 'password')
+    || requiresInteractiveVerification(site)
     || (site.credentialKind !== 'password' && Boolean(site.credentialExpiresAt && Date.parse(site.credentialExpiresAt) <= now && !site.hasRefreshToken))
     || Boolean(site.balance && site.balance.status !== 'success')
     || (['checkin', 'login'].includes(site.mode) && ['failed', 'needs_auth', 'needs_action'].includes(site.todayStatus ?? ''))

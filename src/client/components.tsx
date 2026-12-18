@@ -51,11 +51,11 @@ export function formatBalanceValue(value: number, currency: 'USD' | 'quota') {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
 }
 
-export function CheckinBeforeBalance({ balance }: { balance: Balance | null }) {
+export function CheckinBeforeBalance({ balance, label = '签到前余额', emptyLabel = '未能获取' }: { balance: Balance | null; label?: string; emptyLabel?: string }) {
   const detail = balance?.status === 'success' && typeof balance.value === 'number' && balance.currency
     ? formatBalanceValue(balance.value, balance.currency) + ' · 更新于 ' + formatDate(balance.checkedAt)
-    : '未能获取'
-  return <p className="checkin-before-balance">签到前余额 {detail}</p>
+    : emptyLabel + (balance?.checkedAt ? ' · 查询于 ' + formatDate(balance.checkedAt) : '')
+  return <p className="checkin-before-balance">{label} {detail}</p>
 }
 
 const statusDetails: Record<string, { label: string; tone: string; icon: typeof CircleDashed }> = {
@@ -256,6 +256,7 @@ export function SiteCard({
           </p>
           {balanceIsQuota && <span className="balance-unit-note">单位按站点原始额度显示</span>}
           {balance && !hasBalance && !refreshingBalance && <span className="balance-checked">查询于 {formatDate(balance.checkedAt)}</span>}
+          {site.mode !== 'account' && <CheckinBeforeBalance balance={site.lastCheckinBalance} label="最近签到前余额" emptyLabel="尚未记录" />}
         </div>
       )}
       {site.credentialConfigured && site.credentialKind !== 'password' && site.credentialExpiresAt && (

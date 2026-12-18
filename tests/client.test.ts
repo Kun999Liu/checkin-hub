@@ -13,6 +13,7 @@ const site: Site = {
   enabled: true, autoEnabled: false, credentialConfigured: true,
   credentialKind: 'bearer', hasRefreshToken: false, credentialExpiresAt: null,
   balanceSupported: true, balance: null, userId: null,
+  lastCheckinBalance: null,
   status: 'idle', lastRunAt: null, lastSuccessAt: null, lastMessage: null, todayStatus: null,
 };
 
@@ -45,6 +46,21 @@ test('check-in result keeps the balance captured before execution', () => {
   assert.match(markup, /更新于/);
   const unavailable = renderToStaticMarkup(createElement(CheckinBeforeBalance, { balance: null }));
   assert.match(unavailable, /签到前余额 未能获取/);
+});
+
+test('site card keeps the latest pre-check-in balance visible', () => {
+  const markup = renderToStaticMarkup(createElement(SiteCard, {
+    site: { ...site, mode: 'checkin', lastCheckinBalance: { siteId: site.id, status: 'success', message: 'captured', value: 35, currency: 'USD', checkedAt: '2026-12-17T01:00:00.000Z' } },
+    busy: false, running: false, refreshingBalance: false,
+    onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
+  }));
+  assert.match(markup, /最近签到前余额 \$35\.00/);
+  const empty = renderToStaticMarkup(createElement(SiteCard, {
+    site: { ...site, mode: 'checkin' },
+    busy: false, running: false, refreshingBalance: false,
+    onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
+  }));
+  assert.match(empty, /最近签到前余额 尚未记录/);
 });
 
 test('configured sites expose a clear safe link to open the provider directly', () => {

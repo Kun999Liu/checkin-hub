@@ -20,6 +20,7 @@ export interface Site {
   balanceSupported: boolean
   credentialExpiresAt: string | null
   balance: Balance | null
+  lastCheckinBalance: Balance | null
   userId: string | null
   status: SiteStatus
   lastRunAt: string | null

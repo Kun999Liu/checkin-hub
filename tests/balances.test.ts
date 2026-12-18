@@ -137,6 +137,28 @@ test('balance snapshots distinguish confirmed zero from missing data and retain 
   assert.equal((await runBalance(env, ownerSite.id, id, async () => { throw new Error('Cross-owner request'); })).status, 'needs_action');
 });
 
+test('check-in snapshots the preceding balance and keeps it on the site card data', async () => {
+  const site = await accountSite('precheckin-balance');
+  await env.DB.prepare('UPDATE sites SET mode = ? WHERE id = ?').bind('checkin', site.id).run();
+  const checkedAt = '2026-12-17T01:00:00.000Z';
+  await env.DB.prepare('INSERT INTO site_balances(site_id, owner_id, value, currency, status, message, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .bind(site.id, 'owner', 35, 'USD', 'success', '已更新', checkedAt).run();
+
+  const fresh = (await getSite(env, site.id))!;
+  const result = await runSite(env, fresh, 'manual', async () => ({ status: 'success', message: '签到成功' }));
+  assert.equal(result.status, 'success');
+
+  const dashboard = await getDashboard(env);
+  assert.deepEqual(dashboard.sites.find((item) => item.id === site.id)?.lastCheckinBalance, {
+    siteId: site.id,
+    value: 35,
+    currency: 'USD',
+    status: 'success',
+    message: '签到前余额',
+    checkedAt,
+  });
+});
+
 test('clearing credentials or changing the target while a balance request runs prevents stale results and token restoration', async () => {
   for (const operation of ['clear', 'target'] as const) {
     const site = await accountSite(`concurrent-balance-${operation}`);
@@ -198,4 +220,9 @@ test('balance migration preserves every existing site field, ownership and encry
     assert.equal(credential_expires_at, null);
     return original;
   }), prior);
+  await applyMigration(database, '0006_checkin_balance_snapshot.sql');
+  const runColumns = await database.prepare('PRAGMA table_info(runs)').all<{ name: string }>();
+  assert.ok(runColumns.results.some((column) => column.name === 'balance_before_value'));
+  assert.ok(runColumns.results.some((column) => column.name === 'balance_before_currency'));
+  assert.ok(runColumns.results.some((column) => column.name === 'balance_before_checked_at'));
 });

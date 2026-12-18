@@ -723,6 +723,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .site-card--attention .balance-value { color: #795b32; }
 .site-card--disabled .balance-value, .site-card--disabled .balance-placeholder { color: #8c9c98; }
 .balance-detail { margin-top: 4px; color: #728b85; font-size: 10px; }
+.site-card-balance .checkin-before-balance { margin-top: 7px; color: #168078; font-weight: 600; }
 .balance-unit-note { display: block; margin-top: 5px; color: #647f77; font-size: 11px; line-height: 1.45; }
 .site-message { order: 4; min-height: 31px; margin: 4px 0 8px; color: #697e82; font-size: 10px; line-height: 1.5; }
 .site-message-attention { color: #8a6536; }

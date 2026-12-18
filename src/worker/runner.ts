@@ -63,8 +63,11 @@ export async function runSite(
       }
     }
 
-    await env.DB.prepare('INSERT INTO runs(id, owner_id, site_id, site_name, trigger, status, message, started_at, day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(runId, ownerId, site.id, fresh.name, trigger, 'running', '正在执行签到', new Date(now).toISOString(), day).run();
+    const balanceBefore = supportsBalance(fresh)
+      ? await env.DB.prepare('SELECT value, currency, checked_at FROM site_balances WHERE site_id = ? AND owner_id = ?').bind(site.id, ownerId).first<{ value: number | null; currency: 'USD' | 'quota' | null; checked_at: string }>()
+      : null;
+    await env.DB.prepare('INSERT INTO runs(id, owner_id, site_id, site_name, trigger, status, message, started_at, day, balance_before_value, balance_before_currency, balance_before_checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(runId, ownerId, site.id, fresh.name, trigger, 'running', '正在执行签到', new Date(now).toISOString(), day, balanceBefore?.value ?? null, balanceBefore?.currency ?? null, balanceBefore?.checked_at ?? null).run();
     started = true;
     let result: CheckinResult;
     if (!fresh.credential) {

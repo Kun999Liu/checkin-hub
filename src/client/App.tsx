@@ -811,7 +811,7 @@ function App() {
                     <div>
                       <strong>{site?.name ?? '网站已移除'}</strong>
                       <p>{result?.message ?? (batchRun.loadingBalanceBefore ? '签到开始前正在刷新可用余额' : busyAction?.startsWith('checkin') ? '正在等待本次请求返回结果' : '请查看运行记录核实状态')}</p>
-                      {site?.balanceSupported && <CheckinBeforeBalance balance={balanceBefore ?? null} />}
+                      {site?.balanceSupported && <CheckinBeforeBalance balance={balanceBefore ?? null} emptyLabel={batchRun.loadingBalanceBefore ? '查询中' : '未能获取'} />}
                     </div>
                     <StatusPill status={result?.status ?? (busyAction?.startsWith('checkin') ? (site?.status === 'running' ? 'running' : '等待结果') : 'needs_action')} />
                     {site && result?.status === 'failed' && (

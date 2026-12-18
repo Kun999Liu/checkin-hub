@@ -66,6 +66,9 @@ export interface RunRow {
   started_at: string;
   finished_at: string | null;
   day: string;
+  balance_before_value?: number | null;
+  balance_before_currency?: 'USD' | 'quota' | null;
+  balance_before_checked_at?: string | null;
 }
 
 export interface CheckinResult {

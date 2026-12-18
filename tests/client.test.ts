@@ -128,6 +128,7 @@ test('site card directs blocked password logins to token setup', () => {
   }));
   assert.match(markup, /改用令牌/);
   assert.doesNotMatch(markup, /立即签到/);
+  assert.match(markup, /disabled=""[^>]*aria-label="刷新星驰 API余额"/);
 
   const accountMarkup = renderToStaticMarkup(createElement(SiteCard, {
     site: { ...site, url: 'https://xingchiapi.com', credentialKind: 'password' },

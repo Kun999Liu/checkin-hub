@@ -239,7 +239,7 @@ export function SiteCard({
             <span>{balanceTitle}</span>
             <span className={'balance-state balance-state-' + balanceState.tone}>{balanceState.label}</span>
             {site.mode !== 'account' && (
-              <button type="button" className="icon-button balance-refresh" onClick={() => onRefreshBalance(site)} disabled={busy || !site.enabled || !site.credentialConfigured} aria-label={`刷新${site.name}余额`} title={!site.credentialConfigured ? '请先配置凭据' : '刷新余额'}>
+              <button type="button" className="icon-button balance-refresh" onClick={() => onRefreshBalance(site)} disabled={busy || !site.enabled || !site.credentialConfigured || needsInteractiveVerification} aria-label={`刷新${site.name}余额`} title={needsInteractiveVerification ? '请先改用 Bearer 令牌' : !site.credentialConfigured ? '请先配置凭据' : '刷新余额'}>
                 <RefreshCw size={16} className={refreshingBalance ? 'spin' : undefined} />
               </button>
             )}

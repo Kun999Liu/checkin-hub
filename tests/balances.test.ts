@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
-import { after, before, test } from 'node:test';
+import { after, before, mock, test } from 'node:test';
 import { build } from 'esbuild';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { runBalance } from '../src/worker/balances.ts';
@@ -139,32 +139,45 @@ test('balance snapshots distinguish confirmed zero from missing data and retain 
 
 test('check-in snapshots the preceding balance and keeps it on the site card data', async () => {
   const site = await accountSite('precheckin-balance');
-  await env.DB.prepare('UPDATE sites SET mode = ? WHERE id = ?').bind('checkin', site.id).run();
+  await env.DB.prepare('UPDATE sites SET mode = ?, adapter = ?, url = ?, checkin_config = NULL WHERE id = ?').bind('checkin', 'sub2api', 'https://xingchiapi.com', site.id).run();
   const checkedAt = '2026-12-17T01:00:00.000Z';
   await env.DB.prepare('INSERT INTO site_balances(site_id, owner_id, value, currency, status, message, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .bind(site.id, 'owner', 35, 'USD', 'success', '已更新', checkedAt).run();
 
-  const fresh = (await getSite(env, site.id))!;
-  const result = await runSite(env, fresh, 'manual', async () => ({ status: 'success', message: '签到成功' }));
-  assert.equal(result.status, 'success');
+  let balanceQueries = 0;
+  const upstream = mock.method(globalThis, 'fetch', async (input: unknown, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    const method = init?.method ?? 'GET';
+    if (path === '/api/v1/auth/me') {
+      balanceQueries++;
+      return Response.json({ code: 0, data: { balance: balanceQueries === 1 ? 42 : 43 } });
+    }
+    if (path === '/api/v1/user/checkin' && method === 'GET') {
+      return Response.json({ code: 0, data: { claimed_today: false, enabled: true, amount: 1 } });
+    }
+    if (path === '/api/v1/user/checkin' && method === 'POST') {
+      return Response.json({ code: 0, data: { status: { claimed_today: true }, amount: 1 } });
+    }
+    return Response.json({ code: 1 }, { status: 404 });
+  });
+  try {
+    const result = await runSite(env, (await getSite(env, site.id))!, 'manual');
+    assert.equal(result.status, 'success');
 
-  const dashboard = await getDashboard(env);
-  assert.deepEqual(dashboard.sites.find((item) => item.id === site.id)?.lastCheckinBalance, {
-    siteId: site.id,
-    value: 35,
-    currency: 'USD',
-    status: 'success',
-    message: '签到前余额',
-    checkedAt,
-  });
-  assert.deepEqual(dashboard.runs.find((item) => item.siteId === site.id)?.balanceBefore, {
-    siteId: site.id,
-    value: 35,
-    currency: 'USD',
-    status: 'success',
-    message: '签到前余额',
-    checkedAt,
-  });
+    const dashboard = await getDashboard(env);
+    assert.equal(dashboard.sites.find((item) => item.id === site.id)?.balance?.value, 43);
+    assert.deepEqual(dashboard.sites.find((item) => item.id === site.id)?.lastCheckinBalance, {
+      siteId: site.id,
+      value: 42,
+      currency: 'USD',
+      status: 'success',
+      message: '签到前余额',
+      checkedAt: dashboard.runs.find((item) => item.siteId === site.id)?.balanceBefore?.checkedAt,
+    });
+    assert.equal(dashboard.runs.find((item) => item.siteId === site.id)?.balanceBefore?.value, 42);
+  } finally {
+    upstream.mock.restore();
+  }
 });
 
 test('clearing credentials or changing the target while a balance request runs prevents stale results and token restoration', async () => {

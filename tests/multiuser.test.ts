@@ -134,9 +134,9 @@ test('manual execution ignores other users site IDs and deduplicates only the ow
     assert.equal(upstream.mock.callCount(), 0);
     assert.equal((await runCheckins(env, 'manual', [first.id], 'manual-a')).results[0].status, 'already');
     assert.equal((await runCheckins(env, 'manual', [second.id], 'manual-b')).results[0].status, 'already');
-    assert.equal(upstream.mock.callCount(), 4);
+    assert.equal(upstream.mock.callCount(), 6);
     assert.equal((await runCheckins(env, 'manual', [first.id], 'manual-a')).results[0].status, 'already');
-    assert.equal(upstream.mock.callCount(), 5);
+    assert.equal(upstream.mock.callCount(), 7);
     const stored = await env.DB.prepare('SELECT owner_id, site_id FROM runs WHERE site_id IN (?, ?) ORDER BY site_id').bind(first.id, second.id).all();
     assert.deepEqual(stored.results.map((row) => ({ ...row })), [
       { owner_id: 'manual-a', site_id: first.id }, { owner_id: 'manual-b', site_id: second.id },

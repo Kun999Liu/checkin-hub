@@ -63,7 +63,7 @@ export async function runSite(
       }
     }
 
-    if (trigger === 'scheduled' && !execute && supportsBalance(fresh)) {
+    if (!execute && supportsBalance(fresh)) {
       await runBalance(env, site.id, ownerId, undefined, token).catch(() => undefined);
       const updatedSite = await getSite(env, site.id, ownerId);
       if (!updatedSite || !updatedSite.enabled) return { siteId: site.id, status: 'failed', message: '此网站已停用或已移除' };

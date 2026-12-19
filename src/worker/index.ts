@@ -14,11 +14,12 @@ import type { Env, UserRow } from './types';
 const app = new Hono<{ Bindings: Env; Variables: { user: UserRow } }>();
 const usernameSchema = z.string().min(3).max(32).regex(/^[a-z0-9_.-]+$/);
 const passwordSchema = z.string().min(12).max(128);
-const balanceProtocols: Record<string, 'sub2api' | 'omniai' | 'casa' | 'jarvis'> = {
+const balanceProtocols: Record<string, 'sub2api' | 'omniai' | 'casa' | 'jarvis' | 'newapi'> = {
   'https://xingchiapi.com': 'sub2api',
   'https://sub.omniai.cc': 'omniai',
   'https://apikey.casa': 'casa',
   'https://jarvisai.to': 'jarvis',
+  'https://agentrouter.org': 'newapi',
 };
 
 function defaultAccountConfig(url: string) {

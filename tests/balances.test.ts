@@ -85,6 +85,7 @@ test('new balance-only accounts infer known site protocols and use Sub2API as th
     ['https://sub.omniai.cc', 'omniai'],
     ['https://apikey.casa', 'casa'],
     ['https://jarvisai.to', 'jarvis'],
+    ['https://agentrouter.org', 'newapi'],
     ['https://new-account.example.com', 'sub2api'],
   ] as const) {
     const created = await request('/api/sites', 'POST', { name: '默认余额协议', url, mode: 'account' });

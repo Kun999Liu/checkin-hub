@@ -1,6 +1,11 @@
 import { protocolSupportsPassword } from '../shared/checkin'
 import type { CheckinResult, Site } from './types'
 
+export function visibleEligibleSites(visibleSites: Site[], eligibleSites: Site[]) {
+  const eligibleIds = new Set(eligibleSites.map((site) => site.id))
+  return visibleSites.filter((site) => eligibleIds.has(site.id))
+}
+
 export function reconcileRunningBatchResults(results: CheckinResult[], sites: Site[], previousRunAt: Record<string, string | null>) {
   return results.map((result) => {
     if (result.status !== 'running') return result

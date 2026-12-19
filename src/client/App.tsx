@@ -29,7 +29,7 @@ import { ApiError, api } from './api'
 import { AccountModal, UserManagement } from './accounts'
 import { HistoryPanel } from './HistoryPanel'
 import { ModelCheckModal } from './ModelCheckModal'
-import { isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, requiresPasswordLogin } from './site-state'
+import { isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, requiresPasswordLogin, visibleEligibleSites } from './site-state'
 import {
   ConfirmModal,
   CheckinBeforeBalance,
@@ -47,7 +47,7 @@ import type { Balance, CheckinResult, Dashboard, Session, Site, SiteInput } from
 
 type Section = 'overview' | 'history' | 'automation' | 'users'
 type SiteFilter = 'all' | 'checkin' | 'account' | 'bookmark' | 'attention' | 'completed'
-type BatchRun = { siteIds: string[]; results: CheckinResult[] | null; balancesBefore: Record<string, Balance | null>; previousRunAt: Record<string, string | null>; loadingBalanceBefore: boolean; balanceBeforeError: string | null }
+type BatchRun = { siteIds: string[]; results: CheckinResult[] | null; balancesBefore: Record<string, Balance | null>; previousRunAt: Record<string, string | null>; loadingBalanceBefore: boolean; balanceBeforeError: string | null; scope: 'all' | 'filtered' | 'single' }
 type DialogState =
   | { type: 'site'; site: Site | null }
   | { type: 'credentials'; site: Site }
@@ -412,6 +412,9 @@ function App() {
     && (!requiresPasswordLogin(site) || site.credentialKind === 'password') && !requiresInteractiveVerification(site))
   const pendingSites = readySites.filter((site) => !isSiteComplete(site))
   const retryableSites = readySites.filter((site) => site.todayStatus === 'failed')
+  const visiblePendingSites = visibleEligibleSites(visibleSites, pendingSites)
+  const visibleRetryableSites = visibleEligibleSites(visibleSites, retryableSites)
+  const hasScopedView = filter !== 'all' || Boolean(search.trim())
   const batchResults = batchRun?.results ?? []
   const settledBatchIds = new Set(batchResults.filter((result) => result.status !== 'running').map((result) => result.siteId))
   const batchHasRunningResults = batchResults.some((result) => result.status === 'running')
@@ -523,9 +526,10 @@ function App() {
     }
   }
 
-  async function runCheckin(site?: Site, retryOnly = false) {
+  async function runCheckin(options: { site?: Site; retryOnly?: boolean; targets?: Site[] } = {}) {
     if (actionBusy || checkinRef.current) return
-    const targets = site ? [site] : retryOnly ? retryableSites : pendingSites
+    const { site, retryOnly = false, targets: scopedTargets } = options
+    const targets = site ? [site] : scopedTargets ?? (retryOnly ? retryableSites : pendingSites)
     if (!targets.length) return
     const generation = workspaceGeneration.current
     const balanceTargets = targets.filter((target) => target.balanceSupported && target.credentialConfigured)
@@ -537,9 +541,10 @@ function App() {
       previousRunAt: Object.fromEntries(targets.map((target) => [target.id, target.lastRunAt])),
       loadingBalanceBefore: balanceTargets.length > 0,
       balanceBeforeError: null,
+      scope: site ? 'single' : scopedTargets ? 'filtered' : 'all',
     })
     setBatchPanelOpen(true)
-    setBusyAction(site ? `checkin:${site.id}` : 'checkin:all')
+    setBusyAction(site ? `checkin:${site.id}` : scopedTargets ? 'checkin:filtered' : 'checkin:all')
     setAppError('')
     try {
       if (balanceTargets.length) {
@@ -755,6 +760,7 @@ function App() {
         : pendingSites.length > 0
           ? '已就绪 ' + pendingSites.length + ' 个站点可立即运行' + (blockedToday > 0 ? '，另有 ' + blockedToday + ' 个站点需先处理凭据' : '') + '。'
           : '剩余站点暂未就绪，先处理凭据或运行提示后再继续签到。'
+    const dailyScopeNote = pendingSites.length > 0 ? '一键签到覆盖全部可运行站点，不受下方筛选影响。' : ''
     const dailyButtonLabel = busyAction?.startsWith('checkin')
       ? '正在签到…'
       : enabledCheckinCount === 0
@@ -778,7 +784,7 @@ function App() {
                 </span>
               </div>
               <h2 className="daily-title">{enabledCheckinCount === 0 ? '从添加签到网站开始' : waitingToday === 0 ? '今日签到已全部完成' : '今天还有 ' + waitingToday + ' 个站点待完成'}</h2>
-              <p className="daily-subtitle">{dailySummary} <span>北京时间</span></p>
+              <p className="daily-subtitle">{dailySummary} {dailyScopeNote} <span>北京时间</span></p>
             </div>
             <div className="daily-panel-progress">
               <div
@@ -800,7 +806,7 @@ function App() {
                 {busyAction?.startsWith('checkin') ? <LoaderCircle size={16} className="spin" /> : <Play size={15} fill="currentColor" />}
                 {dailyButtonLabel}
               </button>
-              {retryableSites.length > 0 && <button type="button" className="button button-outline" onClick={() => void runCheckin(undefined, true)} disabled={actionBusy}><RotateCcw size={15} /> 重试异常 · {retryableSites.length}</button>}
+              {retryableSites.length > 0 && <button type="button" className="button button-outline" onClick={() => void runCheckin({ retryOnly: true })} disabled={actionBusy}><RotateCcw size={15} /> 重试异常 · {retryableSites.length}</button>}
               {!pendingSites.length && needsAttention > 0 && <button type="button" className="text-action" onClick={() => { setFilter('attention'); setSearch('') }}>处理凭据与运行提示 <ArrowRight size={14} /></button>}
             </div>
           </section>
@@ -816,7 +822,7 @@ function App() {
         {batchRun && (
           <details className="batch-panel" open={batchPanelOpen} onToggle={(event) => setBatchPanelOpen(event.currentTarget.open)}>
             <summary className="batch-summary">
-              <span>{busyAction?.startsWith('checkin') ? <LoaderCircle size={17} className="spin" /> : batchRun.results && !batchHasRunningResults ? <CheckCheck size={17} /> : <LoaderCircle size={17} />}{batchRun.loadingBalanceBefore ? '正在查询签到前余额' : busyAction?.startsWith('checkin') ? '签到进行中' : batchHasRunningResults ? '仍有站点运行中' : batchRun.results ? '本次签到结果' : '运行结果待核实'}</span>
+              <span>{busyAction?.startsWith('checkin') ? <LoaderCircle size={17} className="spin" /> : batchRun.results && !batchHasRunningResults ? <CheckCheck size={17} /> : <LoaderCircle size={17} />}{batchRun.scope === 'filtered' ? '当前列表' : batchRun.scope === 'single' ? '单站点' : '全局待签到'} · {batchRun.loadingBalanceBefore ? '正在查询签到前余额' : busyAction?.startsWith('checkin') ? '签到进行中' : batchHasRunningResults ? '仍有站点运行中' : batchRun.results ? '本次签到结果' : '运行结果待核实'}</span>
               <span role="status">{batchRun.loadingBalanceBefore ? '读取余额中' : settledBatchIds.size + ' / ' + batchRun.siteIds.length + ' 个状态已更新'}</span>
               <ChevronRight size={16} className="batch-chevron" />
             </summary>
@@ -834,7 +840,7 @@ function App() {
                     </div>
                     <StatusPill status={result?.status ?? (busyAction?.startsWith('checkin') ? (site?.status === 'running' ? 'running' : '等待结果') : 'needs_action')} />
                     {site && result?.status === 'failed' && (
-                      <button type="button" className="text-action" onClick={() => void runCheckin(site)} disabled={actionBusy}>重试</button>
+                      <button type="button" className="text-action" onClick={() => void runCheckin({ site })} disabled={actionBusy}>重试</button>
                     )}
                     {site && result?.status === 'needs_auth' && (
                       <button type="button" className="text-action" onClick={() => setDialog({ type: 'credentials', site })} disabled={actionBusy}>更新凭据</button>
@@ -880,7 +886,18 @@ function App() {
             </label>
             </div>
           </div>
-          <div className="site-results-count"><span>显示 {visibleSites.length} / {sites.length} 个网站</span>{(filter !== 'all' || search) && <button type="button" className="text-action" onClick={() => { setFilter('all'); setSearch('') }}><X size={13} /> 清除筛选</button>}</div>
+          <div className="site-results-count"><span>显示 {visibleSites.length} / {sites.length} 个网站</span>{hasScopedView && <button type="button" className="text-action" onClick={() => { setFilter('all'); setSearch('') }}><X size={13} /> 清除筛选</button>}</div>
+
+          {hasScopedView && visibleSites.length > 0 && (
+            <div className="site-scope-actions" role="group" aria-label="当前列表批量操作">
+              <span>只处理当前搜索与筛选中已就绪的签到站点。</span>
+              <div>
+                {visiblePendingSites.length > 0 && <button type="button" className="button button-outline" onClick={() => void runCheckin({ targets: visiblePendingSites })} disabled={actionBusy}><Play size={14} /> 签到当前列表 · {visiblePendingSites.length}</button>}
+                {visibleRetryableSites.length > 0 && <button type="button" className="button button-outline" onClick={() => void runCheckin({ targets: visibleRetryableSites })} disabled={actionBusy}><RotateCcw size={14} /> 重试当前异常 · {visibleRetryableSites.length}</button>}
+                {visiblePendingSites.length === 0 && visibleRetryableSites.length === 0 && <span className="site-scope-empty">当前列表没有待签到或可重试站点</span>}
+              </div>
+            </div>
+          )}
 
           {visibleSites.length > 0 ? (
             <div className="site-grid">
@@ -890,9 +907,9 @@ function App() {
                   site={site}
                   busy={actionBusy}
                   running={site.enabled && isCheckinSite(site) && busyAction === 'checkin:' + site.id}
-                  queued={Boolean(busyAction === 'checkin:all' && batchRun?.siteIds.includes(site.id) && site.status !== 'running' && !settledBatchIds.has(site.id))}
+                  queued={Boolean(batchRun?.scope !== 'single' && busyAction?.startsWith('checkin') && batchRun?.siteIds.includes(site.id) && site.status !== 'running' && !settledBatchIds.has(site.id))}
                   refreshingBalance={site.enabled && (busyAction === 'balance:all' || busyAction === `balance:${site.id}`)}
-                  onCheckin={(selected) => void runCheckin(selected)}
+                  onCheckin={(selected) => void runCheckin({ site: selected })}
                   onRefreshBalance={(selected) => void refreshBalances(selected)}
                   onEdit={(selected) => setDialog({ type: 'site', site: selected })}
                   onCredentials={(selected) => setDialog({ type: 'credentials', site: selected })}

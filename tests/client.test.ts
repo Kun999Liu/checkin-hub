@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CheckinBeforeBalance, CredentialsModal, SiteCard } from '../src/client/components.tsx';
-import { isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin } from '../src/client/site-state.ts';
+import { isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin, visibleEligibleSites } from '../src/client/site-state.ts';
 import { HistoryPanel } from '../src/client/HistoryPanel.tsx';
 import type { Site } from '../src/client/types.ts';
 
@@ -95,6 +95,16 @@ test('attention filtering distinguishes disabled sites, bookmarks, authorization
   assert.equal(needsSiteAttention({ ...site, balance: { siteId: site.id, status: 'failed', value: null, currency: null, message: '连接失败', checkedAt: '2026-12-16T00:00:00Z' } }, now), true);
   assert.equal(isSiteComplete({ ...site, mode: 'account', todayStatus: 'success' }), false);
   assert.equal(isSiteComplete({ ...site, mode: 'checkin', todayStatus: 'already' }), true);
+});
+
+test('filtered batch targets only include eligible sites in the visible list order', () => {
+  const first = { ...site, id: 'first', mode: 'checkin' as const };
+  const second = { ...site, id: 'second', mode: 'checkin' as const };
+  const visibleAccount = { ...site, id: 'account' };
+  assert.deepEqual(
+    visibleEligibleSites([second, visibleAccount, first], [first, second]).map((item) => item.id),
+    ['second', 'first'],
+  );
 });
 
 test('password credentials show account login state without token expiry warnings', () => {

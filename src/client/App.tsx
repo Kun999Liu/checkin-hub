@@ -30,7 +30,7 @@ import { ApiError, api } from './api'
 import { AccountModal, UserManagement } from './accounts'
 import { HistoryPanel } from './HistoryPanel'
 import { ModelCheckModal } from './ModelCheckModal'
-import { intersectSitesById, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, requiresPasswordLogin } from './site-state'
+import { canRefreshBalance, intersectSitesById, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, requiresPasswordLogin } from './site-state'
 import {
   ConfirmModal,
   CheckinBeforeBalance,
@@ -44,11 +44,20 @@ import {
   siteProtocolLabel,
   isCheckinSite,
 } from './components'
-import type { Balance, CheckinResult, Dashboard, Session, Site, SiteInput } from './types'
+import type { CheckinResult, Dashboard, Session, Site, SiteInput } from './types'
 
 type Section = 'overview' | 'history' | 'automation' | 'users'
 type SiteFilter = 'all' | 'checkin' | 'account' | 'bookmark' | 'attention' | 'completed'
-type BatchRun = { siteIds: string[]; results: CheckinResult[] | null; balancesBefore: Record<string, Balance | null>; previousRunAt: Record<string, string | null>; loadingBalanceBefore: boolean; balanceBeforeError: string | null; scope: 'all' | 'filtered' | 'selected' | 'single' }
+type BatchScope = 'all' | 'filtered' | 'selected' | 'single'
+const batchScopeLabels: Record<BatchScope, string> = { all: '全局待签到', filtered: '当前列表', selected: '已选网站', single: '单站点' }
+const balanceScopeLabels: Record<BatchScope, string> = { ...batchScopeLabels, all: '全部网站' }
+type BatchRun = {
+  siteIds: string[]
+  results: CheckinResult[]
+  previousRunAt: Record<string, string | null>
+  awaitingResponse: boolean
+  scope: BatchScope
+}
 type DialogState =
   | { type: 'site'; site: Site | null }
   | { type: 'credentials'; site: Site }
@@ -239,12 +248,14 @@ function App() {
   const [batchPanelOpen, setBatchPanelOpen] = useState(false)
   const [syncFailed, setSyncFailed] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
+  const [refreshingSiteIds, setRefreshingSiteIds] = useState<string[]>([])
   const [appError, setAppError] = useState('')
   const [notice, setNotice] = useState('')
   const [noticeTone, setNoticeTone] = useState<'success' | 'attention'>('success')
   const [dialog, setDialog] = useState<DialogState>(null)
   const [hourDraft, setHourDraft] = useState(9)
   const pollingRef = useRef(false)
+  const dashboardRequest = useRef(0)
   const checkinRef = useRef(false)
   const workspaceGeneration = useRef(0)
   const activeUserId = useRef<string | null>(null)
@@ -269,6 +280,7 @@ function App() {
     setSessionError('')
     setHourDraft(9)
     setBusyAction(null)
+    setRefreshingSiteIds([])
     pollingRef.current = false
     checkinRef.current = false
   }, [])
@@ -285,23 +297,24 @@ function App() {
     if (!activeUserId.current) return false
     if (pollingRef.current && quiet) return false
     const generation = workspaceGeneration.current
+    const requestId = ++dashboardRequest.current
     pollingRef.current = true
     try {
       const next = await api.getDashboard()
-      if (generation !== workspaceGeneration.current) return false
+      if (generation !== workspaceGeneration.current || requestId !== dashboardRequest.current) return false
       if (next.ownerId !== activeUserId.current) {
         expireSession()
         return false
       }
       setDashboard(next)
-      setBatchRun((current) => current?.results?.some((result) => result.status === 'running')
-        ? { ...current, results: reconcileRunningBatchResults(current.results, next.sites, current.previousRunAt) }
+      setBatchRun((current) => current?.results.some((result) => result.status === 'running')
+        ? { ...current, results: reconcileRunningBatchResults(current.results, next.sites, current.previousRunAt, current.awaitingResponse) }
         : current)
       setSyncFailed(false)
       if (!quiet) setAppError('')
       return next
     } catch (error) {
-      if (generation !== workspaceGeneration.current) return false
+      if (generation !== workspaceGeneration.current || requestId !== dashboardRequest.current) return false
       if (isUnauthorized(error)) {
         expireSession()
       } else {
@@ -310,7 +323,7 @@ function App() {
       }
       return false
     } finally {
-      if (generation === workspaceGeneration.current) pollingRef.current = false
+      if (generation === workspaceGeneration.current && requestId === dashboardRequest.current) pollingRef.current = false
     }
   }, [expireSession])
 
@@ -417,7 +430,7 @@ function App() {
   const blockedAutomationCount = sites.filter((site) => site.enabled && site.autoEnabled && isCheckinSite(site)
     && requiresInteractiveVerification(site)).length
   const enabledCheckinCount = sites.filter((site) => site.enabled && isCheckinSite(site)).length
-  const canRefreshBalances = sites.some((site) => site.enabled && site.balanceSupported && site.credentialConfigured)
+  const balanceSites = sites.filter(canRefreshBalance)
   const runs = dashboard?.runs ?? []
   const actionBusy = busyAction !== null
   const readySites = sites.filter((site) => site.enabled && isCheckinSite(site) && site.credentialConfigured && site.status !== 'running'
@@ -425,10 +438,12 @@ function App() {
   const pendingSites = readySites.filter((site) => !isSiteComplete(site))
   const retryableSites = readySites.filter((site) => site.todayStatus === 'failed')
   const visiblePendingSites = intersectSitesById(visibleSites, pendingSites)
+  const visibleBalanceSites = intersectSitesById(visibleSites, balanceSites)
   const visibleRetryableSites = intersectSitesById(visibleSites, retryableSites)
   const selectedIds = new Set(selectedSiteIds)
   const selectedSites = sites.filter((site) => selectedIds.has(site.id))
   const selectedPendingSites = intersectSitesById(selectedSites, pendingSites)
+  const selectedBalanceSites = intersectSitesById(selectedSites, balanceSites)
   const selectedRetryableSites = intersectSitesById(selectedSites, retryableSites)
   const selectedEnabledSites = selectedSites.filter((site) => site.enabled)
   const selectedDisabledSites = selectedSites.filter((site) => !site.enabled)
@@ -552,57 +567,39 @@ function App() {
     const { site, retryOnly = false, targets: scopedTargets, scope } = options
     const targets = site ? [site] : scopedTargets ?? (retryOnly ? retryableSites : pendingSites)
     if (!targets.length) return
-    const batchScope = site ? 'single' : scope ?? 'all'
+    const batchScope = site ? 'single' : scope ?? (scopedTargets ? 'filtered' : 'all')
     const generation = workspaceGeneration.current
-    const balanceTargets = targets.filter((target) => target.balanceSupported && target.credentialConfigured)
     checkinRef.current = true
     setBatchRun({
       siteIds: targets.map((target) => target.id),
       results: targets.map((target) => ({ siteId: target.id, status: 'running', message: '等待本次签到进入执行队列。' })),
-      balancesBefore: {},
       previousRunAt: Object.fromEntries(targets.map((target) => [target.id, target.lastRunAt])),
-      loadingBalanceBefore: balanceTargets.length > 0,
-      balanceBeforeError: null,
+      awaitingResponse: true,
       scope: batchScope,
     })
     setBatchPanelOpen(true)
     setBusyAction(site ? `checkin:${site.id}` : batchScope === 'all' ? 'checkin:all' : `checkin:${batchScope}`)
     setAppError('')
     try {
-      if (balanceTargets.length) {
-        try {
-          const response = await api.refreshBalances(balanceTargets.map((target) => target.id))
-          if (generation !== workspaceGeneration.current) return
-          const balancesBefore = Object.fromEntries(response.results.map((balance) => [balance.siteId, balance]))
-          setBatchRun((current) => current ? { ...current, balancesBefore } : current)
-          setDashboard((current) => current ? {
-            ...current,
-            sites: current.sites.map((item) => balancesBefore[item.id] ? { ...item, balance: balancesBefore[item.id] } : item),
-          } : current)
-        } catch (error) {
-          if (generation !== workspaceGeneration.current) return
-          if (isUnauthorized(error)) throw error
-          setBatchRun((current) => current ? { ...current, balanceBeforeError: '签到前余额暂时无法查询，本次签到仍会继续。' } : current)
-        }
-      }
-      setBatchRun((current) => current ? { ...current, loadingBalanceBefore: false } : current)
       const response = await api.checkin(targets.map((target) => target.id))
       if (generation !== workspaceGeneration.current) return
       const results = targets.map((target) => response.results.find((result) => result.siteId === target.id) ?? {
         siteId: target.id, status: 'needs_action', message: '网站配置可能已变化，未返回运行结果，请刷新后核实。',
       })
-      setBatchRun((current) => current ? { ...current, results } : current)
+      setBatchRun((current) => current ? { ...current, results, awaitingResponse: false } : current)
       const completed = results.filter((result) => ['success', 'already'].includes(result.status)).length
-      const attention = results.length - completed
-      showNotice('已完成 ' + completed + ' 个站点' + (attention ? '，' + attention + ' 个需处理，可展开查看结果。' : '。'), attention ? 'attention' : 'success')
-      await refreshDashboard(true)
+      const running = results.filter((result) => result.status === 'running').length
+      const attention = results.length - completed - running
+      showNotice(`已完成 ${completed} 个站点${running ? '，' + running + ' 个等待确认' : ''}${attention ? '，' + attention + ' 个需处理' : ''}。`, attention || running ? 'attention' : 'success')
+      await refreshDashboard()
     } catch (error) {
       if (generation === workspaceGeneration.current) {
         setBatchRun((current) => current ? {
           ...current,
-          results: current.results?.map((result) => result.status === 'running'
+          awaitingResponse: false,
+          results: current.results.map((result) => result.status === 'running'
             ? { ...result, status: 'needs_action', message: '签到请求未能确认完成，请查看签到记录核实后再重试。' }
-            : result) ?? null,
+            : result),
         } : current)
         handleError(error)
       }
@@ -614,25 +611,30 @@ function App() {
     }
   }
 
-  async function refreshBalances(site?: Site) {
-    if (actionBusy) return
+  async function refreshBalances(targets: Site[], scope: BatchScope) {
+    if (actionBusy || !targets.length) return
     const generation = workspaceGeneration.current
-    setBusyAction(site ? `balance:${site.id}` : 'balance:all')
+    const ids = targets.map((target) => target.id)
+    setBusyAction(`balance:${scope}`)
+    setRefreshingSiteIds(ids)
     setAppError('')
     try {
-      const response = await api.refreshBalances(site ? [site.id] : undefined)
+      const response = await api.refreshBalances(ids)
       if (generation !== workspaceGeneration.current) return
       const successful = response.results.filter((result) => result.status === 'success').length
-      const attention = response.results.length - successful
-      const message = response.results.length
-        ? '已更新 ' + successful + ' 个站点的余额。' + (attention ? attention + ' 个站点需处理，请查看卡片提示。' : '')
-        : '暂无已配置凭据且支持余额查询的站点。'
-      showNotice(message, attention || !response.results.length ? 'attention' : 'success')
-      await refreshDashboard(true)
+      const attention = ids.length - successful
+      const message = scope === 'single'
+        ? `${targets[0].name} · ${response.results[0]?.message ?? '未返回查询结果，请检查站点设置。'}`
+        : `${balanceScopeLabels[scope]} · 已更新 ${successful} / ${ids.length} 个站点的余额。${attention ? attention + ' 个未更新，请查看卡片提示。' : ''}`
+      showNotice(message, attention ? 'attention' : 'success')
+      await refreshDashboard()
     } catch (error) {
       if (generation === workspaceGeneration.current) handleError(error)
     } finally {
-      if (generation === workspaceGeneration.current) setBusyAction(null)
+      if (generation === workspaceGeneration.current) {
+        setBusyAction(null)
+        setRefreshingSiteIds([])
+      }
     }
   }
 
@@ -672,13 +674,19 @@ function App() {
       await api.saveCredentials(site.id, input)
       if (generation !== workspaceGeneration.current) return
       setDialog(null)
-      showNotice(`${site.name}的凭据已保存。`)
-      if (site.balanceSupported) {
+      if (site.balanceSupported && site.enabled) {
+        showNotice(`${site.name} · 已保存凭据，正在验证并查询余额…`)
+        setRefreshingSiteIds([site.id])
         try {
           const response = await api.refreshBalances([site.id])
           if (generation !== workspaceGeneration.current) return
           const result = response.results[0]
-          if (result && result.status !== 'success') showNotice(`${site.name}的凭据已保存。余额查询提示：${result.message}`, 'attention')
+          if (result?.status === 'success') {
+            const needsManualCheckin = isCheckinSite(site) && ['needs_auth', 'needs_action'].includes(site.todayStatus ?? '')
+            showNotice(`${site.name} · 验证通过，余额已更新。${needsManualCheckin ? '请手动补签今天的任务。' : ''}`)
+          } else {
+            showNotice(`${site.name} · 凭据已保存。${result?.message ?? '未能确认余额，请稍后刷新。'}`, 'attention')
+          }
         } catch (error) {
           if (generation !== workspaceGeneration.current) return
           if (isUnauthorized(error)) {
@@ -687,14 +695,19 @@ function App() {
           }
           showNotice(`${site.name}的凭据已保存，余额暂未更新，可稍后点击刷新。`, 'attention')
         }
+      } else {
+        showNotice(`${site.name} · 凭据已保存。${site.enabled ? '可在下次签到时验证。' : '网站已停用，启用后可验证。'}`)
       }
-      await refreshDashboard(true)
+      await refreshDashboard()
     } catch (error) {
       if (generation !== workspaceGeneration.current) return
       handleError(error)
       throw error
     } finally {
-      if (generation === workspaceGeneration.current) setBusyAction(null)
+      if (generation === workspaceGeneration.current) {
+        setBusyAction(null)
+        setRefreshingSiteIds([])
+      }
     }
   }
 
@@ -899,21 +912,20 @@ function App() {
         {batchRun && (
           <details className="batch-panel" open={batchPanelOpen} onToggle={(event) => setBatchPanelOpen(event.currentTarget.open)}>
             <summary className="batch-summary">
-              <span>{busyAction?.startsWith('checkin') ? <LoaderCircle size={17} className="spin" /> : batchRun.results && !batchHasRunningResults ? <CheckCheck size={17} /> : <LoaderCircle size={17} />}{batchRun.scope === 'filtered' ? '当前列表' : batchRun.scope === 'single' ? '单站点' : '全局待签到'} · {batchRun.loadingBalanceBefore ? '正在查询签到前余额' : busyAction?.startsWith('checkin') ? '签到进行中' : batchHasRunningResults ? '仍有站点运行中' : batchRun.results ? '本次签到结果' : '运行结果待核实'}</span>
-              <span role="status">{batchRun.loadingBalanceBefore ? '读取余额中' : settledBatchIds.size + ' / ' + batchRun.siteIds.length + ' 个状态已更新'}</span>
+              <span>{batchRun.awaitingResponse || batchHasRunningResults ? <LoaderCircle size={17} className="spin" /> : <CheckCheck size={17} />}{batchScopeLabels[batchRun.scope]} · {batchRun.awaitingResponse ? '签到进行中' : batchHasRunningResults ? '等待确认' : '本次签到结果'}</span>
+              <span role="status">{settledBatchIds.size} / {batchRun.siteIds.length} 个状态已更新</span>
               <ChevronRight size={16} className="batch-chevron" />
             </summary>
             <div className="batch-result-list">
               {batchRun.siteIds.map((id) => {
                 const site = sites.find((item) => item.id === id)
                 const result = batchResults.find((item) => item.siteId === id)
-                const balanceBefore = batchRun.balancesBefore[id]
                 return (
                   <div className="batch-result-row" key={id}>
                     <div>
                       <strong>{site?.name ?? '网站已移除'}</strong>
-                      <p>{result?.message ?? (batchRun.loadingBalanceBefore ? '签到开始前正在刷新可用余额' : busyAction?.startsWith('checkin') ? '正在等待本次请求返回结果' : '请查看运行记录核实状态')}</p>
-                      {site?.balanceSupported && <CheckinBeforeBalance balance={balanceBefore ?? null} emptyLabel={batchRun.loadingBalanceBefore ? '查询中' : batchRun.balanceBeforeError ?? '未能获取'} />}
+                      <p>{result?.message ?? '请查看运行记录核实状态'}</p>
+                      {site?.balanceSupported && <CheckinBeforeBalance balance={result?.balanceBefore ?? null} emptyLabel={result?.status === 'running' ? '等待查询结果' : '尚未记录'} />}
                     </div>
                     <StatusPill status={result?.status ?? (busyAction?.startsWith('checkin') ? (site?.status === 'running' ? 'running' : '等待结果') : 'needs_action')} />
                     {site && result?.status === 'failed' && (
@@ -975,25 +987,27 @@ function App() {
             <section className="site-selection-actions" aria-label="所选网站批量操作">
               <div className="site-selection-summary" aria-live="polite">
                 <strong>已选 {selectedSites.length} 个网站</strong>
-                <span>{selectedOutsideViewCount > 0 ? `其中 ${selectedOutsideViewCount} 个当前被筛选隐藏，` : ''}签到目标 {selectedPendingSites.length} 个，失败可重试 {selectedRetryableSites.length} 个。</span>
+                <button type="button" className="text-action site-selection-clear" onClick={() => setSelectedSiteIds([])} disabled={actionBusy}>清除选中</button>
+                <span>{selectedOutsideViewCount > 0 ? `其中 ${selectedOutsideViewCount} 个当前被筛选隐藏，` : ''}待签到 {selectedPendingSites.length} 个，可刷新余额 {selectedBalanceSites.length} 个。</span>
               </div>
               <div className="site-selection-controls">
                 {selectedPendingSites.length > 0 && <button type="button" className="button button-primary" onClick={() => void runCheckin({ targets: selectedPendingSites, scope: 'selected' })} disabled={actionBusy}><Play size={14} /> 签到选中待办</button>}
                 {selectedRetryableSites.length > 0 && <button type="button" className="button button-outline" onClick={() => void runCheckin({ targets: selectedRetryableSites, scope: 'selected' })} disabled={actionBusy}><RotateCcw size={14} /> 重试选中失败</button>}
+                {selectedBalanceSites.length > 0 && <button type="button" className="button button-outline" onClick={() => void refreshBalances(selectedBalanceSites, 'selected')} disabled={actionBusy}><RefreshCw size={14} className={busyAction === 'balance:selected' ? 'spin' : undefined} /> 刷新选中余额 · {selectedBalanceSites.length}</button>}
                 {selectedEnabledSites.length > 0 && <button type="button" className="button button-outline" onClick={() => setDialog({ type: 'bulk-toggle', enabled: false, siteIds: selectedEnabledSites.map((site) => site.id) })} disabled={actionBusy}><Power size={14} /> 停用 {selectedEnabledSites.length} 个</button>}
                 {selectedDisabledSites.length > 0 && <button type="button" className="button button-outline" onClick={() => setDialog({ type: 'bulk-toggle', enabled: true, siteIds: selectedDisabledSites.map((site) => site.id) })} disabled={actionBusy}><Power size={14} /> 启用 {selectedDisabledSites.length} 个</button>}
-                <button type="button" className="text-action site-selection-clear" onClick={() => setSelectedSiteIds([])} disabled={actionBusy}>清除选中</button>
               </div>
             </section>
           )}
 
           {hasScopedView && visibleSites.length > 0 && (
             <div className="site-scope-actions" role="group" aria-label="当前列表批量操作">
-              <span>只处理当前搜索与筛选中已就绪的签到站点。</span>
+              <span>仅操作当前列表中已就绪的网站。</span>
               <div>
                 {visiblePendingSites.length > 0 && <button type="button" className="button button-outline" onClick={() => void runCheckin({ targets: visiblePendingSites })} disabled={actionBusy}><Play size={14} /> 签到当前列表 · {visiblePendingSites.length}</button>}
                 {visibleRetryableSites.length > 0 && <button type="button" className="button button-outline" onClick={() => void runCheckin({ targets: visibleRetryableSites })} disabled={actionBusy}><RotateCcw size={14} /> 重试当前异常 · {visibleRetryableSites.length}</button>}
-                {visiblePendingSites.length === 0 && visibleRetryableSites.length === 0 && <span className="site-scope-empty">当前列表没有待签到或可重试站点</span>}
+                {visibleBalanceSites.length > 0 && <button type="button" className="button button-outline" onClick={() => void refreshBalances(visibleBalanceSites, 'filtered')} disabled={actionBusy}><RefreshCw size={14} className={busyAction === 'balance:filtered' ? 'spin' : undefined} /> 刷新列表余额 · {visibleBalanceSites.length}</button>}
+                {visiblePendingSites.length === 0 && visibleBalanceSites.length === 0 && <span className="site-scope-empty">当前列表暂无可签到或刷新余额的网站</span>}
               </div>
             </div>
           )}
@@ -1007,9 +1021,9 @@ function App() {
                   busy={actionBusy}
                   running={site.enabled && isCheckinSite(site) && busyAction === 'checkin:' + site.id}
                   queued={Boolean(batchRun?.scope !== 'single' && busyAction?.startsWith('checkin') && batchRun?.siteIds.includes(site.id) && site.status !== 'running' && !settledBatchIds.has(site.id))}
-                  refreshingBalance={site.enabled && (busyAction === 'balance:all' || busyAction === `balance:${site.id}`)}
+                  refreshingBalance={refreshingSiteIds.includes(site.id)}
                   onCheckin={(selected) => void runCheckin({ site: selected })}
-                  onRefreshBalance={(selected) => void refreshBalances(selected)}
+                  onRefreshBalance={(selected) => void refreshBalances([selected], 'single')}
                   onEdit={(selected) => setDialog({ type: 'site', site: selected })}
                   onCredentials={(selected) => setDialog({ type: 'credentials', site: selected })}
                   onDelete={(selected) => setDialog({ type: 'delete', site: selected })}
@@ -1228,8 +1242,8 @@ function App() {
           </div>
           {section === 'overview' && (
             <div className="overview-header-actions">
-              <button type="button" className="button button-outline header-balance" onClick={() => void refreshBalances()} disabled={actionBusy || !canRefreshBalances}>
-                <RefreshCw size={15} className={busyAction?.startsWith('balance:') ? 'spin' : undefined} />刷新余额
+              <button type="button" className="button button-outline header-balance" onClick={() => void refreshBalances(balanceSites, 'all')} disabled={actionBusy || !balanceSites.length} title={`刷新全部 ${balanceSites.length} 个可查询网站，不受筛选影响`}>
+                <RefreshCw size={15} className={busyAction === 'balance:all' ? 'spin' : undefined} />刷新余额
               </button>
               <button type="button" className="button button-outline header-model-check" onClick={() => setDialog({ type: 'model-check' })} disabled={actionBusy}><Cpu size={15} />模型检测</button>
               <button type="button" className="button button-primary header-add" onClick={() => setDialog({ type: 'site', site: null })} disabled={actionBusy}><Plus size={16} /> 添加网站</button>

@@ -1,13 +1,41 @@
-import type { BalanceRow, Env, RunRow, SiteRow } from './types';
+import type { BalanceRow, BalanceSnapshot, Credential, Env, RunRow, SiteRow } from './types';
 import { localDay, readCheckinConfig, supportsBalance } from './sites';
+import { encryptCredential } from './security';
+import { getTokenExpiry } from '../shared/token';
 
 export async function getSite(env: Env, id: string, ownerId = 'owner'): Promise<SiteRow | null> {
   return env.DB.prepare('SELECT * FROM sites WHERE id = ? AND owner_id = ?').bind(id, ownerId).first<SiteRow>();
 }
 
+export async function saveRotatedCredential(env: Env, site: SiteRow, credential: Credential, lockToken: string) {
+  const ciphertext = await encryptCredential(credential, site.id, env.ENCRYPTION_KEY);
+  const updated = await env.DB.prepare(
+    'UPDATE sites SET credential = ?, credential_kind = ?, credential_expires_at = ?, has_refresh_token = ?, user_id = ? '
+    + 'WHERE id = ? AND owner_id = ? AND credential = ? AND url = ? AND adapter = ? AND mode = ? AND checkin_config IS ? '
+    + 'AND EXISTS (SELECT 1 FROM execution_locks WHERE site_id = sites.id AND token = ? AND expires_at > ?)',
+  ).bind(ciphertext, credential.kind, credential.kind === 'password' ? null : getTokenExpiry(credential.value),
+    Number(Boolean(credential.refreshToken)), credential.userId ?? null, site.id, site.owner_id ?? 'owner',
+    site.credential, site.url, site.adapter, site.mode, site.checkin_config ?? null, lockToken, Date.now()).run();
+  return updated.meta.changes ? ciphertext : null;
+}
+
 export async function getSettings(env: Env, ownerId = 'owner') {
   const row = await env.DB.prepare('SELECT auto_enabled, daily_hour FROM user_settings WHERE owner_id = ?').bind(ownerId).first<{ auto_enabled: number; daily_hour: number }>();
   return { autoEnabled: Boolean(row?.auto_enabled), dailyHour: row?.daily_hour ?? 9, timeZone: 'Asia/Shanghai' as const };
+}
+
+export function presentBalanceBefore(run: Pick<RunRow, 'site_id' | 'balance_before_value' | 'balance_before_currency' | 'balance_before_checked_at'>): BalanceSnapshot | null {
+  if (!run.balance_before_checked_at) return null;
+  const { balance_before_value: value, balance_before_currency: currency } = run;
+  const valid = typeof value === 'number' && Number.isFinite(value) && (currency === 'USD' || currency === 'quota');
+  return {
+    siteId: run.site_id,
+    status: valid ? 'success' : 'failed',
+    message: valid ? '签到前余额' : '签到前余额未能获取',
+    value: valid ? value : null,
+    currency: valid ? currency : null,
+    checkedAt: run.balance_before_checked_at,
+  };
 }
 
 function presentRuns(runs: RunRow[], running: Set<string>) {
@@ -21,14 +49,7 @@ function presentRuns(runs: RunRow[], running: Set<string>) {
     startedAt: run.started_at,
     finishedAt: run.finished_at,
     day: run.day,
-    balanceBefore: run.balance_before_checked_at ? {
-      siteId: run.site_id,
-      status: run.balance_before_value !== null && run.balance_before_currency ? 'success' : 'failed',
-      message: run.balance_before_value !== null && run.balance_before_currency ? '签到前余额' : '签到前余额未能获取',
-      value: run.balance_before_value ?? null,
-      currency: run.balance_before_currency ?? null,
-      checkedAt: run.balance_before_checked_at,
-    } : null,
+    balanceBefore: presentBalanceBefore(run),
   }));
 }
 
@@ -83,14 +104,7 @@ export async function getDashboard(env: Env, ownerId = 'owner') {
         credentialExpiresAt: site.credential_expires_at ?? null,
         balanceSupported: supportsBalance(site),
         balance: balance ? { siteId: site.id, value: balance.value, currency: balance.currency, status: balance.status, message: balance.message, checkedAt: balance.checked_at } : null,
-        lastCheckinBalance: run?.balance_before_checked_at ? {
-          siteId: site.id,
-          value: run.balance_before_value ?? null,
-          currency: run.balance_before_currency ?? null,
-          status: run.balance_before_value !== null && run.balance_before_currency ? 'success' : 'failed',
-          message: run.balance_before_value !== null && run.balance_before_currency ? '签到前余额' : '签到前余额未能获取',
-          checkedAt: run.balance_before_checked_at,
-        } : null,
+        lastCheckinBalance: run ? presentBalanceBefore(run) : null,
         status,
         lastRunAt: run?.started_at ?? null,
         lastSuccessAt: lastSuccesses.get(site.id) ?? null,

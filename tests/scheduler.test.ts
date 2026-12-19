@@ -5,6 +5,7 @@ import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { encryptCredential } from '../src/worker/security.ts';
 import { runScheduled } from '../src/worker/runner.ts';
 import { localDay } from '../src/worker/sites.ts';
+import { loginChallenges } from '../src/shared/checkin.ts';
 import type { Env, SiteRow } from '../src/worker/types.ts';
 
 let runtime: Miniflare;
@@ -82,7 +83,7 @@ test('scheduled OmniAI accepts a string amount and stores a confirmed success', 
     assert.deepEqual({ status: run?.status, trigger: run?.trigger }, { status: 'success', trigger: 'scheduled' });
     assert.ok(balanceRefreshLockTokens[0]);
     assert.equal(balanceRefreshLockTokens[0], checkinLockTokens[0]);
-    assert.notEqual(balanceRefreshLockTokens[1], balanceRefreshLockTokens[0]);
+    assert.equal(balanceRefreshLockTokens[1], balanceRefreshLockTokens[0]);
     assert.deepEqual({ value: run?.balance_before_value, currency: run?.balance_before_currency }, { value: 42.5, currency: 'USD' });
     assert.deepEqual(requests, ['GET /api/v1/auth/me', 'GET /api/checkin/status', 'POST /api/checkin', 'GET /api/checkin/status', 'GET /api/v1/auth/me']);
 
@@ -91,6 +92,52 @@ test('scheduled OmniAI accepts a string amount and stores a confirmed success', 
     assert.equal(upstream.mock.callCount(), 5);
   } finally {
     clock.mock.restore();
+    upstream.mock.restore();
+  }
+});
+
+test('pausing or postponing the schedule during the pre-check prevents a claim', async () => {
+  for (const [enabled, hour] of [[0, 9], [1, 10]]) {
+    const ownerId = 'reschedule-' + enabled;
+    await addUser(ownerId);
+    const site = await addSite(ownerId, ownerId + '-site');
+    const upstream = mock.method(globalThis, 'fetch', async () => {
+      await env.DB.prepare('UPDATE user_settings SET auto_enabled = ?, daily_hour = ? WHERE owner_id = ?').bind(enabled, hour, ownerId).run();
+      return Response.json({ code: 0, data: { balance: 42.5 } });
+    });
+    try {
+      await runScheduled(env, dailyRunTime());
+      assert.equal(upstream.mock.callCount(), 1);
+      assert.equal(await env.DB.prepare('SELECT id FROM runs WHERE site_id = ?').bind(site.id).first(), null);
+    } finally {
+      upstream.mock.restore();
+    }
+  }
+});
+
+test('a confirmed password challenge pauses scheduling until a successful balance recheck', async () => {
+  const ownerId = 'verification-owner';
+  await addUser(ownerId);
+  const site = await addSite(ownerId, 'verification-site');
+  const credential = await encryptCredential({ kind: 'password', username: 'demo', password: 'demo-password', value: '' }, site.id, encryptionKey);
+  await env.DB.prepare("UPDATE sites SET credential_kind = 'password', credential = ? WHERE id = ?").bind(credential, site.id).run();
+  await env.DB.prepare("INSERT INTO site_balances(site_id, owner_id, status, message, checked_at) VALUES (?, ?, 'needs_action', ?, ?)")
+    .bind(site.id, ownerId, loginChallenges.twoFactor, new Date().toISOString()).run();
+  const upstream = mock.method(globalThis, 'fetch', async (input: unknown) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/auth/login')) return Response.json({ code: 0, data: { access_token: 'temporary' } });
+    if (path.endsWith('/auth/me')) return Response.json({ code: 0, data: { balance: 12 } });
+    return Response.json({ code: 0, data: { claimed_today: true } });
+  });
+  try {
+    await runScheduled(env, dailyRunTime());
+    assert.equal(upstream.mock.callCount(), 0);
+    await env.DB.prepare("UPDATE site_balances SET status = 'success', message = '已更新', value = 12, currency = 'USD' WHERE site_id = ?").bind(site.id).run();
+    await runScheduled(env, dailyRunTime());
+    assert.deepEqual(upstream.mock.calls.map(call => new URL(String(call.arguments[0])).pathname), [
+      '/api/v1/auth/login', '/api/v1/auth/me', '/api/v1/user/checkin', '/api/v1/auth/me',
+    ]);
+  } finally {
     upstream.mock.restore();
   }
 });

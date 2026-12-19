@@ -1,5 +1,5 @@
 import { resolveSite } from './sites';
-import { checkinConfigSchema, resolveCheckinPath } from '../shared/checkin';
+import { checkinConfigSchema, loginChallenges, resolveCheckinPath } from '../shared/checkin';
 import type { CheckinConfig, CheckinProtocol } from '../shared/checkin';
 import type { BalanceResult, CheckinResult, Credential, Requester, SiteRow } from './types';
 
@@ -159,18 +159,58 @@ type AuthContextResult =
   | { ok: true; context: RunContext }
   | { ok: false; result: AuthFailure };
 
+type Login = typeof createSub2ApiContext;
+type Authenticate = (login: Login, base: string) => Promise<AuthContextResult>;
+
+// One instance per run. Only password authentication is shared, never endpoint
+// results, so a failed balance lookup cannot suppress a valid check-in.
+export function createCheckinSession(request: Requester = fetch) {
+  let cached: {
+    identity: Array<string | null | undefined>;
+    login: Login;
+    result: Promise<AuthContextResult>;
+  } | undefined;
+
+  function authenticateFor(site: SiteRow, credential: Credential): Authenticate {
+    if (credential.kind !== 'password') {
+      cached = undefined;
+      return (login, base) => login(credential, request, base);
+    }
+    return (login, base) => {
+      // The runner re-reads the site and decrypts a fresh object between steps.
+      // Match both the stored credential version and its actual login fields.
+      const identity = [
+        site.owner_id, site.id, site.url, site.mode, site.adapter, site.checkin_config, base,
+        site.credential, site.credential_kind, site.user_id,
+        credential.username, credential.password, credential.value, credential.userId, credential.refreshToken,
+      ];
+      const previous = cached;
+      if (previous?.login === login && identity.every((field, index) => field === previous.identity[index])) return previous.result;
+      cached = { identity, login, result: login(credential, request, base) };
+      return cached.result;
+    };
+  }
+
+  return {
+    queryBalance: (site: SiteRow, credential: Credential) =>
+      queryBalanceInSession(site, request, authenticateFor(site, credential)),
+    executeAdapter: (site: SiteRow, credential: Credential) =>
+      executeInSession(site, credential, request, authenticateFor(site, credential)),
+  };
+}
+
 function isInvalidCredentialMessage(value: unknown): boolean {
   return typeof value === 'string'
     && /(?:用户名|账号|邮箱|密码).{0,16}(?:错误|不正确|无效)|invalid (?:email|password|credentials)|incorrect (?:email|password|username)|wrong password|(?:user|account) (?:has been |is )?banned|用户已被封禁/i.test(value);
 }
 
 function verificationRequiredMessage(reply: ApiReply): string {
-  if (reply.response?.status === 429) return '登录请求过于频繁，请稍后再试'
-  const body = isRecord(reply.body) ? reply.body : {}
-  if ([body.code, body.reason, body.message].some(value => typeof value === 'string' && /turnstile/i.test(value))) {
-    return '登录需要 Turnstile 人机验证，请在凭据设置中改用 Bearer 登录令牌。'
-  }
-  return '站点要求额外验证或拒绝访问，请在原站核实登录状态。'
+  if (reply.response?.status === 429) return '登录请求过于频繁，请稍后再试';
+  const body = isRecord(reply.body) ? reply.body : {};
+  const fields = [body.code, body.reason, body.message];
+  if (fields.some(value => typeof value === 'string' && /turnstile/i.test(value))) return loginChallenges.turnstile;
+  if (fields.some(value => typeof value === 'string' && /captcha|验证码|人机验证/i.test(value))) return loginChallenges.captcha;
+  return '站点要求额外验证或拒绝访问，请在原站核实登录状态。';
 }
 
 function responseCookies(reply: ApiReply): string[] {
@@ -226,7 +266,7 @@ async function createSub2ApiContext(
   const body = reply.isJson && isRecord(reply.body) ? reply.body : null;
   const data = body ? (isRecord(body.data) ? body.data : body) : null;
   if (data && (data.requires_2fa === true || typeof data.temp_token === 'string')) {
-    return { ok: false, result: { status: 'needs_action', message: '站点要求双重验证，请打开网站完成登录', credential } };
+    return { ok: false, result: { status: 'needs_action', message: loginChallenges.twoFactor, credential } };
   }
   if (isCaptchaReply(reply) || reply.response.status === 403 || reply.response.status === 429) {
     return { ok: false, result: { status: 'needs_action', message: verificationRequiredMessage(reply), credential } };
@@ -285,10 +325,10 @@ async function createNewApiContext(
   const body = reply.isJson && isRecord(reply.body) ? reply.body : null;
   const data = body && isRecord(body.data) ? body.data : null;
   if (data && (data.requires_2fa === true || data.two_factor_required === true || typeof data.temp_token === 'string')) {
-    return { ok: false, result: { status: 'needs_action', message: '站点要求双重验证，请打开网站完成登录', credential } };
+    return { ok: false, result: { status: 'needs_action', message: loginChallenges.twoFactor, credential } };
   }
   if (isCaptchaReply(reply) || reply.response.status === 403 || reply.response.status === 429) {
-    return { ok: false, result: { status: 'needs_action', message: '站点要求验证码或额外验证，请打开网站完成登录', credential } };
+    return { ok: false, result: { status: 'needs_action', message: verificationRequiredMessage(reply), credential } };
   }
   if (reply.response.status === 401) {
     return { ok: false, result: { status: 'needs_auth', message: '账号或密码不正确', credential } };
@@ -403,13 +443,13 @@ function failedApiReply(reply: ApiReply, context: RunContext, duplicateOnConflic
 }
 
 async function executeSub2Api(
-  credential: Credential,
+  authenticate: Authenticate,
   request: Requester,
   resolvedUrl: string,
   protocol: CheckinProtocol,
 ): Promise<CheckinResult> {
   const endpoints = adapterEndpoints(protocol);
-  const auth = await createSub2ApiContext(credential, request, resolvedUrl);
+  const auth = await authenticate(createSub2ApiContext, resolvedUrl);
   if (!auth.ok) return auth.result;
   const context = auth.context;
   const isOmniAi = protocol === 'omniai';
@@ -479,8 +519,8 @@ function jarvisFailure(reply: ApiReply, context: RunContext): CheckinResult | nu
   return null;
 }
 
-async function executeJarvis(credential: Credential, request: Requester, base: string): Promise<CheckinResult> {
-  const auth = await createSub2ApiContext(credential, request, base);
+async function executeJarvis(authenticate: Authenticate, request: Requester, base: string): Promise<CheckinResult> {
+  const auth = await authenticate(createSub2ApiContext, base);
   if (!auth.ok) return auth.result;
   const context = auth.context;
   const status = await requestSub2Api(request, base, '/perks/api/status', 'GET', context);
@@ -517,6 +557,10 @@ async function executeJarvis(credential: Credential, request: Requester, base: s
 }
 
 export async function queryBalance(site: SiteRow, credential: Credential, request: Requester = fetch): Promise<BalanceResult> {
+  return createCheckinSession(request).queryBalance(site, credential);
+}
+
+async function queryBalanceInSession(site: SiteRow, request: Requester, authenticate: Authenticate): Promise<BalanceResult> {
   let base: string;
   let protocol: string;
   try {
@@ -529,7 +573,7 @@ export async function queryBalance(site: SiteRow, credential: Credential, reques
     return { status: 'needs_action', message: '此网站尚未配置支持的余额协议' };
   }
   if (['sub2api', 'omniai', 'casa', 'jarvis'].includes(protocol)) {
-    const auth = await createSub2ApiContext(credential, request, base);
+    const auth = await authenticate(createSub2ApiContext, base);
     if (!auth.ok) return { ...auth.result, message: auth.result.message.replace(/签到/g, '余额查询') };
     const context = auth.context;
     const reply = await requestSub2Api(request, base, '/api/v1/auth/me', 'GET', context);
@@ -542,7 +586,7 @@ export async function queryBalance(site: SiteRow, credential: Credential, reques
     return { status: 'success', message: '余额已更新', value: data.balance, currency: 'USD', credential: context.persistedCredential ?? context.credential };
   }
   if (protocol === 'newapi') {
-    const auth = await createNewApiContext(credential, request, base);
+    const auth = await authenticate(createNewApiContext, base);
     if (!auth.ok) return { ...auth.result, message: auth.result.message.replace(/签到/g, '余额查询') };
     const context = auth.context;
     const savedCredential = context.persistedCredential ? { credential: context.persistedCredential } : {};
@@ -579,11 +623,12 @@ async function executeHttpCheckin(
   request: Requester,
   base: string,
   config: CheckinConfig,
+  authenticate: Authenticate,
 ): Promise<CheckinResult> {
   const isNewApi = config.protocol === 'newapi';
   let context: RunContext;
   if (isNewApi) {
-    const auth = await createNewApiContext(credential, request, base);
+    const auth = await authenticate(createNewApiContext, base);
     if (!auth.ok) return auth.result;
     context = auth.context;
   } else {
@@ -678,6 +723,15 @@ export async function executeAdapter(
   credential: Credential,
   request: Requester = fetch,
 ): Promise<CheckinResult> {
+  return createCheckinSession(request).executeAdapter(site, credential);
+}
+
+async function executeInSession(
+  site: SiteRow,
+  credential: Credential,
+  request: Requester,
+  authenticate: Authenticate,
+): Promise<CheckinResult> {
   let resolved: { url: string; adapter: string };
   let config: CheckinConfig | undefined;
   try {
@@ -696,7 +750,7 @@ export async function executeAdapter(
   }
 
   if (config?.protocol === 'jarvis' || (resolved.url === 'https://jarvisai.to' && config?.protocol === 'sub2api')) {
-    return executeJarvis(credential, request, resolved.url);
+    return executeJarvis(authenticate, request, resolved.url);
   }
 
   if (site.adapter === 'agentrouter') {
@@ -705,13 +759,13 @@ export async function executeAdapter(
   if (site.adapter === 'sub2api') {
     const protocol = resolved.url === 'https://xingchiapi.com' ? 'sub2api'
       : resolved.url === 'https://sub.omniai.cc' ? 'omniai' : 'casa';
-    return executeSub2Api(credential, request, resolved.url, protocol);
+    return executeSub2Api(authenticate, request, resolved.url, protocol);
   }
   if (site.adapter === 'http' && config) {
     if (['sub2api', 'omniai', 'casa'].includes(config.protocol)) {
-      return executeSub2Api(credential, request, resolved.url, config.protocol);
+      return executeSub2Api(authenticate, request, resolved.url, config.protocol);
     }
-    return executeHttpCheckin(credential, request, resolved.url, config);
+    return executeHttpCheckin(credential, request, resolved.url, config, authenticate);
   }
   return { status: 'needs_action', message: '该站点尚未配置签到适配器' };
 }

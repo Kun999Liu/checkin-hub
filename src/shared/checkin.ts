@@ -3,6 +3,18 @@ import { z } from 'zod';
 export const checkinProtocols = ['sub2api', 'omniai', 'casa', 'jarvis', 'newapi', 'agentrouter', 'custom'] as const;
 export type CheckinProtocol = typeof checkinProtocols[number];
 
+// The balance table already stores these user-facing login results. Match
+// explicit challenges only, never generic 403s, rate limits or endpoint errors.
+export const loginChallenges = {
+  turnstile: '登录需要 Turnstile 人机验证，请在凭据设置中改用 Bearer 登录令牌。',
+  captcha: '密码登录需要验证码，请在凭据设置中改用登录令牌。',
+  twoFactor: '站点要求双重验证，请打开网站完成登录',
+} as const;
+
+export function hasLoginChallenge(balance?: { status: string; message: string } | null) {
+  return balance?.status === 'needs_action' && Object.values(loginChallenges).some(message => message === balance.message);
+}
+
 export function protocolSupportsPassword(protocol: CheckinProtocol): boolean {
   return protocol === 'sub2api'
     || protocol === 'omniai'

@@ -397,6 +397,11 @@ test('password-authorized Sub2API sites run check-ins and keep the account crede
     try {
       const result = await runCheckins({ DB: database, ENCRYPTION_KEY: encryptionKey } as Env, 'manual', [created.id]);
       assert.equal(result.results[0].status, 'success');
+      assert.deepEqual(upstream.mock.calls.map(call => new URL(String(call.arguments[0])).pathname), [
+        '/api/v1/auth/login', '/api/v1/auth/me', '/api/v1/user/checkin', '/api/v1/user/checkin', '/api/v1/auth/me',
+      ]);
+      assert.equal(result.results[0].balanceBefore?.value, 12.5);
+      assert.doesNotMatch(JSON.stringify(result), /private-account-password|temporary-access|temporary-refresh|person@example/);
     } finally {
       upstream.mock.restore();
     }

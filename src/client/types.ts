@@ -91,6 +91,7 @@ export interface CheckinResult {
   siteId: string
   status: string
   message: string
+  balanceBefore?: Balance | null
 }
 
 export interface CheckinResponse {

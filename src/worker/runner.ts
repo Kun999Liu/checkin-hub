@@ -1,12 +1,13 @@
-import { decryptCredential, encryptCredential } from './security';
-import { executeAdapter } from './adapters';
-import { getSite } from './store';
+import { decryptCredential } from './security';
+import { createCheckinSession } from './adapters';
+import { getSite, presentBalanceBefore, saveRotatedCredential } from './store';
 import { localDay, localHour, supportsBalance } from './sites';
-import { runBalance } from './balances';
-import { getTokenExpiry } from '../shared/token';
-import type { CheckinResult, Credential, Env, SiteRow } from './types';
+import { matchesCheckinTarget, runBalance } from './balances';
+import { hasLoginChallenge } from '../shared/checkin';
+import type { BalanceSnapshot, CheckinResult, Credential, Env, RunRow, SiteRow } from './types';
 
 type Trigger = 'manual' | 'scheduled';
+type SiteResult = { siteId: string; status: string; message: string; balanceBefore?: BalanceSnapshot | null };
 
 export async function runSite(
   env: Env,
@@ -14,7 +15,7 @@ export async function runSite(
   trigger: Trigger,
   execute?: (site: SiteRow, credential: Credential) => Promise<CheckinResult>,
   scheduledTime?: number,
-): Promise<{ siteId: string; status: string; message: string }> {
+): Promise<SiteResult> {
   const ownerId = site.owner_id ?? 'owner';
   const [account, initialSite] = await Promise.all([
     env.DB.prepare('SELECT disabled FROM users WHERE id = ?').bind(ownerId).first<{ disabled: number }>(),
@@ -30,7 +31,6 @@ export async function runSite(
 
   const runId = crypto.randomUUID();
   let started = false;
-  let refreshBalance = false;
   try {
     let fresh = await getSite(env, site.id, ownerId);
     if (!fresh || !fresh.enabled || !['checkin', 'login'].includes(fresh.mode)) return { siteId: site.id, status: 'failed', message: '此网站已停用或未启用签到' };
@@ -44,14 +44,20 @@ export async function runSite(
         return { siteId: site.id, status: 'failed', message: '此网站当前未启用自动签到' };
       }
     }
-    const done = await env.DB.prepare('SELECT id FROM runs WHERE owner_id = ? AND site_id = ? AND day = ? AND status IN (?, ?) LIMIT 1')
-      .bind(ownerId, site.id, day, 'success', 'already').first();
+    const done = await env.DB.prepare('SELECT site_id, balance_before_value, balance_before_currency, balance_before_checked_at FROM runs WHERE owner_id = ? AND site_id = ? AND day = ? AND status IN (?, ?) ORDER BY started_at DESC, rowid DESC LIMIT 1')
+      .bind(ownerId, site.id, day, 'success', 'already').first<RunRow>();
     if (done) {
-      refreshBalance = trigger === 'manual' && !execute && supportsBalance(fresh);
-      return { siteId: site.id, status: 'already', message: '今天已完成，已跳过重复请求' };
+      return { siteId: site.id, status: 'already', message: '今天已完成，已跳过重复请求', balanceBefore: presentBalanceBefore(done) };
     }
 
     if (trigger === 'scheduled') {
+      if (fresh.credential_kind === 'password' && supportsBalance(fresh)) {
+        const lastBalance = await env.DB.prepare('SELECT status, message FROM site_balances WHERE site_id = ? AND owner_id = ?')
+          .bind(site.id, ownerId).first<{ status: string; message: string }>();
+        if (hasLoginChallenge(lastBalance)) {
+          return { siteId: site.id, status: 'needs_action', message: '密码登录需要验证，请改用令牌或在网站卡片重新验证' };
+        }
+      }
       const latest = await env.DB.prepare("SELECT status, COALESCE(finished_at, started_at) AS attempted_at, COUNT(*) OVER() AS attempt_count FROM runs WHERE owner_id = ? AND site_id = ? AND day = ? AND trigger = 'scheduled' ORDER BY started_at DESC, rowid DESC LIMIT 1")
         .bind(ownerId, site.id, day).first<{ status: string; attempted_at: string; attempt_count: number }>();
       if (latest && ['needs_auth', 'needs_action'].includes(latest.status)) {
@@ -63,18 +69,32 @@ export async function runSite(
       }
     }
 
-    if (!execute && supportsBalance(fresh)) {
-      await runBalance(env, site.id, ownerId, undefined, token).catch(() => undefined);
-      const updatedSite = await getSite(env, site.id, ownerId);
-      if (!updatedSite || !updatedSite.enabled) return { siteId: site.id, status: 'failed', message: '此网站已停用或已移除' };
+    const session = createCheckinSession();
+    const checkin = { token, site: fresh };
+    const captureBalance = !execute && supportsBalance(fresh);
+    let snapshot: BalanceSnapshot | null = null;
+    if (captureBalance) {
+      // A failed query must never fall back to the previous cached balance.
+      snapshot = await runBalance(env, site.id, ownerId, session.queryBalance, checkin).catch(() => ({
+        siteId: site.id, value: null, currency: null, status: 'failed' as const,
+        message: '签到前余额未能获取', checkedAt: new Date().toISOString(),
+      }));
+      const updatedSite = await env.DB.prepare(
+        'SELECT sites.* FROM sites INNER JOIN execution_locks ON execution_locks.site_id = sites.id INNER JOIN users ON users.id = sites.owner_id '
+        + 'WHERE sites.id = ? AND sites.owner_id = ? AND users.disabled = 0 AND execution_locks.token = ? AND execution_locks.expires_at > ? '
+        + 'AND (? = 0 OR (sites.auto_enabled = 1 AND EXISTS (SELECT 1 FROM user_settings WHERE owner_id = sites.owner_id AND auto_enabled = 1 AND daily_hour <= ?)))',
+      ).bind(site.id, ownerId, token, Date.now(), Number(trigger === 'scheduled'), localHour(executionDate)).first<SiteRow>();
+      if (!updatedSite?.enabled || !matchesCheckinTarget(updatedSite, checkin.site)) {
+        return { siteId: site.id, status: 'needs_action', message: '网站配置、凭据或执行状态已变化，本次未签到，请刷新后确认' };
+      }
       fresh = updatedSite;
     }
 
-    const balanceBefore = supportsBalance(fresh)
-      ? await env.DB.prepare('SELECT value, currency, checked_at FROM site_balances WHERE site_id = ? AND owner_id = ?').bind(site.id, ownerId).first<{ value: number | null; currency: 'USD' | 'quota' | null; checked_at: string }>()
-      : null;
+    const balanceBefore = presentBalanceBefore({
+      site_id: site.id, balance_before_value: snapshot?.value, balance_before_currency: snapshot?.currency, balance_before_checked_at: snapshot?.checkedAt,
+    });
     await env.DB.prepare('INSERT INTO runs(id, owner_id, site_id, site_name, trigger, status, message, started_at, day, balance_before_value, balance_before_currency, balance_before_checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(runId, ownerId, site.id, fresh.name, trigger, 'running', '正在执行签到', new Date(now).toISOString(), day, balanceBefore?.value ?? null, balanceBefore?.currency ?? null, balanceBefore?.checked_at ?? null).run();
+      .bind(runId, ownerId, site.id, fresh.name, trigger, 'running', '正在执行签到', new Date(now).toISOString(), day, balanceBefore?.value ?? null, balanceBefore?.currency ?? null, balanceBefore?.checkedAt ?? null).run();
     started = true;
     let result: CheckinResult;
     if (!fresh.credential) {
@@ -82,11 +102,10 @@ export async function runSite(
     } else {
       try {
         const credential = await decryptCredential(fresh.credential, site.id, env.ENCRYPTION_KEY);
-        result = await (execute ?? executeAdapter)(fresh, credential);
+        result = await (execute ?? session.executeAdapter)(fresh, credential);
         if (result.credential && JSON.stringify(result.credential) !== JSON.stringify(credential)) {
-          const ciphertext = await encryptCredential(result.credential, site.id, env.ENCRYPTION_KEY);
-          await env.DB.prepare('UPDATE sites SET credential = ?, credential_kind = ?, credential_expires_at = ?, has_refresh_token = ?, user_id = ? WHERE id = ? AND owner_id = ? AND credential = ? AND url = ? AND adapter = ? AND checkin_config IS ?')
-            .bind(ciphertext, result.credential.kind, getTokenExpiry(result.credential.value), Number(Boolean(result.credential.refreshToken)), result.credential.userId ?? null, site.id, ownerId, fresh.credential, fresh.url, fresh.adapter, fresh.checkin_config ?? null).run();
+          const ciphertext = await saveRotatedCredential(env, fresh, result.credential, token);
+          if (ciphertext) checkin.site = { ...fresh, credential: ciphertext };
         }
       } catch {
         result = { status: 'failed', message: '执行失败，请检查网络和凭证配置后重试' };
@@ -94,8 +113,10 @@ export async function runSite(
     }
     await env.DB.prepare('UPDATE runs SET status = ?, message = ?, finished_at = ? WHERE id = ? AND owner_id = ?')
       .bind(result.status, result.message, new Date(Date.now()).toISOString(), runId, ownerId).run();
-    refreshBalance = !execute && supportsBalance(fresh) && ['success', 'already'].includes(result.status);
-    return { siteId: site.id, status: result.status, message: result.message };
+    if (captureBalance && ['success', 'already'].includes(result.status)) {
+      await runBalance(env, site.id, ownerId, session.queryBalance, checkin).catch(() => undefined);
+    }
+    return { siteId: site.id, status: result.status, message: result.message, balanceBefore };
   } catch (error) {
     if (started) {
       await env.DB.prepare('UPDATE runs SET status = ?, message = ?, finished_at = ? WHERE id = ? AND owner_id = ?')
@@ -104,14 +125,13 @@ export async function runSite(
     throw error;
   } finally {
     await env.DB.prepare('DELETE FROM execution_locks WHERE site_id = ? AND token = ?').bind(site.id, token).run();
-    if (refreshBalance) await runBalance(env, site.id, ownerId).catch(() => undefined);
   }
 }
 
 export async function runCheckins(env: Env, trigger: Trigger, ids?: string[], ownerId = 'owner') {
   const sites = await env.DB.prepare("SELECT * FROM sites WHERE owner_id = ? AND enabled = 1 AND mode IN ('checkin', 'login') ORDER BY created_at, rowid").bind(ownerId).all<SiteRow>();
   const selected = sites.results.filter((site) => (!ids || ids.includes(site.id)) && (trigger !== 'scheduled' || Boolean(site.auto_enabled)));
-  const results: { siteId: string; status: string; message: string }[] = [];
+  const results: SiteResult[] = [];
   for (let index = 0; index < selected.length; index += 3) {
     const batch = await Promise.all(selected.slice(index, index + 3).map(async (site) => {
       try {

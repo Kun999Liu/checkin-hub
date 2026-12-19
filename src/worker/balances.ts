@@ -1,16 +1,27 @@
 import { queryBalance } from './adapters';
-import { decryptCredential, encryptCredential } from './security';
-import { getSite } from './store';
+import { decryptCredential } from './security';
+import { getSite, saveRotatedCredential } from './store';
 import { supportsBalance } from './sites';
-import { getTokenExpiry } from '../shared/token';
 import type { BalanceResult, BalanceSnapshot, Credential, Env, SiteRow } from './types';
+
+// Only a token rotation made by this check-in may change its expected credential.
+export interface CheckinLock {
+  token: string;
+  site: SiteRow;
+}
+
+export function matchesCheckinTarget(site: SiteRow, expected: SiteRow) {
+  return site.id === expected.id && site.owner_id === expected.owner_id && site.url === expected.url
+    && site.adapter === expected.adapter && site.mode === expected.mode && site.checkin_config === expected.checkin_config
+    && site.credential === expected.credential;
+}
 
 export async function runBalance(
   env: Env,
   siteId: string,
   ownerId = 'owner',
   execute: (site: SiteRow, credential: Credential) => Promise<BalanceResult> = queryBalance,
-  existingLockToken?: string,
+  checkin?: CheckinLock,
 ): Promise<BalanceSnapshot> {
   const snapshot = (result: BalanceResult): BalanceSnapshot => ({
     siteId, status: result.status, message: result.message,
@@ -24,12 +35,12 @@ export async function runBalance(
   ]);
   if (!account || account.disabled || !site || !site.enabled) return snapshot({ status: 'needs_action', message: '账号或网站已停用' });
   if (!supportsBalance(site)) return snapshot({ status: 'needs_action', message: '当前网站协议尚不支持余额查询' });
-  const token = existingLockToken ?? crypto.randomUUID();
+  const token = checkin?.token ?? crypto.randomUUID();
   const now = Date.now();
-  if (existingLockToken) {
+  if (checkin) {
     const lock = await env.DB.prepare('SELECT site_id FROM execution_locks WHERE site_id = ? AND token = ? AND expires_at > ?')
       .bind(siteId, token, now).first();
-    if (!lock) return snapshot({ status: 'needs_action', message: '签到执行锁已失效，无法刷新签到前余额' });
+    if (!lock) return snapshot({ status: 'needs_action', message: '签到执行锁已失效，请重新刷新余额' });
   } else {
     const lock = await env.DB.prepare(
       'INSERT INTO execution_locks(site_id, token, expires_at) VALUES (?, ?, ?) ON CONFLICT(site_id) DO UPDATE SET token = excluded.token, expires_at = excluded.expires_at WHERE execution_locks.expires_at <= ?',
@@ -38,7 +49,9 @@ export async function runBalance(
   }
   try {
     const fresh = await getSite(env, siteId, ownerId);
-    if (!fresh || !fresh.enabled || !supportsBalance(fresh)) return snapshot({ status: 'needs_action', message: '网站配置刚刚发生变化，请刷新页面' });
+    if (!fresh || !fresh.enabled || !supportsBalance(fresh) || (checkin && !matchesCheckinTarget(fresh, checkin.site))) {
+      return snapshot({ status: 'needs_action', message: '网站配置刚刚发生变化，请刷新页面' });
+    }
     let result: BalanceResult;
     let currentCiphertext = fresh.credential;
     if (!fresh.credential) result = { status: 'needs_auth', message: '请先保存网站的登录凭据' };
@@ -47,11 +60,10 @@ export async function runBalance(
         const credential = await decryptCredential(fresh.credential, siteId, env.ENCRYPTION_KEY);
         result = await execute(fresh, credential);
         if (result.credential && JSON.stringify(result.credential) !== JSON.stringify(credential)) {
-          const ciphertext = await encryptCredential(result.credential, siteId, env.ENCRYPTION_KEY);
-          const updated = await env.DB.prepare('UPDATE sites SET credential = ?, credential_kind = ?, credential_expires_at = ?, has_refresh_token = ?, user_id = ? WHERE id = ? AND owner_id = ? AND credential = ? AND url = ? AND adapter = ? AND mode = ? AND checkin_config IS ?')
-            .bind(ciphertext, result.credential.kind, getTokenExpiry(result.credential.value), Number(Boolean(result.credential.refreshToken)), result.credential.userId ?? null, siteId, ownerId, fresh.credential, fresh.url, fresh.adapter, fresh.mode, fresh.checkin_config ?? null).run();
-          if (!updated.meta.changes) return snapshot({ status: 'needs_action', message: '凭据刚刚发生变化，请重新刷新余额' });
+          const ciphertext = await saveRotatedCredential(env, fresh, result.credential, token);
+          if (!ciphertext) return snapshot({ status: 'needs_action', message: '凭据或执行状态已变化，请重新刷新余额' });
           currentCiphertext = ciphertext;
+          if (checkin) checkin.site = { ...fresh, credential: ciphertext };
         }
       } catch {
         result = { status: 'failed', message: '余额查询失败，请检查网络或重新保存凭据' };
@@ -62,12 +74,15 @@ export async function runBalance(
     }
     const value = snapshot(result);
     const saved = await env.DB.prepare(
-      'INSERT INTO site_balances(site_id, owner_id, value, currency, status, message, checked_at) SELECT id, owner_id, ?, ?, ?, ?, ? FROM sites WHERE id = ? AND owner_id = ? AND credential IS ? AND url = ? AND adapter = ? AND mode = ? AND checkin_config IS ? ON CONFLICT(site_id) DO UPDATE SET owner_id = excluded.owner_id, value = excluded.value, currency = excluded.currency, status = excluded.status, message = excluded.message, checked_at = excluded.checked_at',
-    ).bind(value.value, value.currency, value.status, value.message, value.checkedAt, siteId, ownerId, currentCiphertext, fresh.url, fresh.adapter, fresh.mode, fresh.checkin_config ?? null).run();
-    if (!saved.meta.changes) return snapshot({ status: 'needs_action', message: '网站授权刚刚发生变化，请重新刷新余额' });
+      'INSERT INTO site_balances(site_id, owner_id, value, currency, status, message, checked_at) '
+      + 'SELECT id, owner_id, ?, ?, ?, ?, ? FROM sites WHERE id = ? AND owner_id = ? AND enabled = 1 AND credential IS ? AND url = ? AND adapter = ? AND mode = ? AND checkin_config IS ? '
+      + 'AND EXISTS (SELECT 1 FROM execution_locks WHERE site_id = sites.id AND token = ? AND expires_at > ?) '
+      + 'ON CONFLICT(site_id) DO UPDATE SET owner_id = excluded.owner_id, value = excluded.value, currency = excluded.currency, status = excluded.status, message = excluded.message, checked_at = excluded.checked_at',
+    ).bind(value.value, value.currency, value.status, value.message, value.checkedAt, siteId, ownerId, currentCiphertext, fresh.url, fresh.adapter, fresh.mode, fresh.checkin_config ?? null, token, Date.now()).run();
+    if (!saved.meta.changes) return snapshot({ status: 'needs_action', message: '网站授权或执行状态已变化，请重新刷新余额' });
     return value;
   } finally {
-    if (!existingLockToken) await env.DB.prepare('DELETE FROM execution_locks WHERE site_id = ? AND token = ?').bind(siteId, token).run();
+    if (!checkin) await env.DB.prepare('DELETE FROM execution_locks WHERE site_id = ? AND token = ?').bind(siteId, token).run();
   }
 }
 

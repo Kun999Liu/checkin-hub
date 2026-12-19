@@ -1,5 +1,5 @@
 import type { Run } from './types'
-import { formatBalanceValue } from './components'
+import { formatBalanceWithUnit } from './components'
 
 const statusLabels: Record<string, string> = {
   success: '签到成功',
@@ -40,7 +40,7 @@ export function buildHistoryCsv(runs: Run[]) {
       run.trigger === 'scheduled' ? '自动任务' : '手动运行',
       run.message,
       run.balanceBefore?.status === 'success' && typeof run.balanceBefore.value === 'number' && run.balanceBefore.currency
-        ? formatBalanceValue(run.balanceBefore.value, run.balanceBefore.currency)
+        ? formatBalanceWithUnit(run.balanceBefore.value, run.balanceBefore.currency)
         : run.balanceBefore?.message ?? '',
     ]),
   ]

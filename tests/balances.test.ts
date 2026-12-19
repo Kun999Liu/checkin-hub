@@ -176,6 +176,89 @@ test('check-in snapshots the preceding balance and keeps it on the site card dat
       checkedAt: dashboard.runs.find((item) => item.siteId === site.id)?.balanceBefore?.checkedAt,
     });
     assert.equal(dashboard.runs.find((item) => item.siteId === site.id)?.balanceBefore?.value, 42);
+    assert.deepEqual(result.balanceBefore, dashboard.runs.find((item) => item.siteId === site.id)?.balanceBefore);
+    assert.deepEqual(result.balanceBefore, dashboard.sites.find((item) => item.id === site.id)?.lastCheckinBalance);
+    const duplicate = await runSite(env, (await getSite(env, site.id))!, 'manual');
+    assert.equal(duplicate.status, 'already');
+    assert.deepEqual(duplicate.balanceBefore, result.balanceBefore);
+    assert.equal(balanceQueries, 2);
+    assert.equal(upstream.mock.callCount(), 4);
+  } finally {
+    upstream.mock.restore();
+  }
+});
+
+test('an interrupted pre-check-in balance write never snapshots an earlier cached amount', async () => {
+  const site = await accountSite('balance-write-failure');
+  await env.DB.prepare("UPDATE sites SET mode = 'checkin' WHERE id = ?").bind(site.id).run();
+  await runBalance(env, site.id, 'owner', async () => ({ status: 'success', message: 'old', value: 99, currency: 'USD' }));
+  let failWrite = true;
+  const database = new Proxy(env.DB, {
+    get(target, key) {
+      if (key !== 'prepare') return Reflect.get(target, key, target);
+      return (sql: string) => {
+        if (failWrite && sql.startsWith('INSERT INTO site_balances')) {
+          failWrite = false;
+          throw new Error('simulated balance write failure');
+        }
+        return target.prepare(sql);
+      };
+    },
+  });
+  const upstream = mock.method(globalThis, 'fetch', async (input: unknown) => {
+    if (String(input).endsWith('/auth/me')) return Response.json({ code: 0, data: { balance: 5 } });
+    return Response.json({ code: 0, data: { claimed_today: true } });
+  });
+  try {
+    const result = await runSite({ ...env, DB: database }, site, 'manual');
+    assert.equal(result.status, 'already');
+    assert.equal(result.balanceBefore?.status, 'failed');
+    assert.equal(result.balanceBefore.value, null);
+    const dashboard = await getDashboard(env);
+    assert.deepEqual(dashboard.runs.find(run => run.siteId === site.id)?.balanceBefore, result.balanceBefore);
+    assert.equal(dashboard.sites.find(item => item.id === site.id)?.balance?.value, 5);
+  } finally {
+    upstream.mock.restore();
+  }
+});
+
+test('replacing credentials during the balance check cannot sign in a different account', async () => {
+  const site = await accountSite('balance-before-replacement');
+  await env.DB.prepare("UPDATE sites SET mode = 'checkin' WHERE id = ?").bind(site.id).run();
+  const upstream = mock.method(globalThis, 'fetch', async () => {
+    const response = await request(`/api/sites/${site.id}/credentials`, 'PUT', { kind: 'bearer', value: 'new-account-token' });
+    assert.equal(response.status, 200);
+    return Response.json({ code: 0, data: { balance: 12 } });
+  });
+  try {
+    const result = await runSite(env, site, 'manual');
+    assert.equal(result.status, 'needs_action');
+    assert.equal(upstream.mock.callCount(), 1);
+    assert.equal((await getDashboard(env)).runs.some(run => run.siteId === site.id), false);
+    assert.equal(await env.DB.prepare('SELECT token FROM execution_locks WHERE site_id = ?').bind(site.id).first(), null);
+  } finally {
+    upstream.mock.restore();
+  }
+});
+
+test('a rotated bearer from the balance query is used for check-in and the final balance', async () => {
+  const site = await accountSite('balance-before-rotation');
+  await env.DB.prepare("UPDATE sites SET mode = 'checkin' WHERE id = ?").bind(site.id).run();
+  await request(`/api/sites/${site.id}/credentials`, 'PUT', { kind: 'bearer', value: 'old-token', refreshToken: 'refresh-me' });
+  const headers: (string | null)[] = [];
+  const upstream = mock.method(globalThis, 'fetch', async (input: unknown, init?: RequestInit) => {
+    const auth = new Headers(init?.headers).get('authorization');
+    headers.push(auth);
+    if (String(input).endsWith('/auth/refresh')) return Response.json({ code: 0, data: { access_token: 'renewed-token' } });
+    if (auth === 'Bearer old-token') return Response.json({}, { status: 401 });
+    if (String(input).endsWith('/auth/me')) return Response.json({ code: 0, data: { balance: 0 } });
+    return Response.json({ code: 0, data: { claimed_today: true } });
+  });
+  try {
+    const result = await runSite(env, site, 'manual');
+    assert.equal(result.status, 'already');
+    assert.equal(result.balanceBefore?.value, 0);
+    assert.deepEqual(headers, ['Bearer old-token', null, 'Bearer renewed-token', 'Bearer renewed-token', 'Bearer renewed-token']);
   } finally {
     upstream.mock.restore();
   }
@@ -206,6 +289,21 @@ test('clearing credentials or changing the target while a balance request runs p
     assert.equal(current?.credential, null);
     const balance = await env.DB.prepare('SELECT * FROM site_balances WHERE site_id = ?').bind(site.id).first();
     assert.equal(balance, null);
+  }
+});
+
+test('a superseded execution cannot overwrite a balance or rotated credential or remove the next lock', async () => {
+  for (const rotate of [false, true]) {
+    const site = await accountSite('lost-execution-lock-' + rotate);
+    const result = await runBalance(env, site.id, 'owner', async (_target, credential) => {
+      await env.DB.prepare("UPDATE execution_locks SET token = 'next-run' WHERE site_id = ?").bind(site.id).run();
+      return { status: 'success', message: 'late', value: 21, currency: 'USD', credential: rotate ? { ...credential, value: 'late-token' } : credential };
+    });
+    assert.equal(result.status, 'needs_action');
+    assert.equal(result.value, null);
+    assert.equal((await getSite(env, site.id))?.credential, site.credential);
+    assert.equal(await env.DB.prepare('SELECT value FROM site_balances WHERE site_id = ?').bind(site.id).first(), null);
+    assert.equal(await env.DB.prepare('SELECT token FROM execution_locks WHERE site_id = ?').bind(site.id).first('token'), 'next-run');
   }
 });
 

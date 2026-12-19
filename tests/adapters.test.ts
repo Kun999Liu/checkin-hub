@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { executeAdapter, queryBalance } from '../src/worker/adapters.ts';
+import { createCheckinSession, executeAdapter, queryBalance } from '../src/worker/adapters.ts';
 import type { Credential, Requester, SiteRow } from '../src/worker/types.ts';
 import type { CheckinConfig } from '../src/shared/checkin.ts';
 
@@ -42,6 +42,119 @@ function configuredSite(config: CheckinConfig, url = 'https://example.com'): Sit
   return { ...site(), url, adapter: config.protocol === 'agentrouter' ? 'agentrouter' : 'http',
     mode: config.protocol === 'agentrouter' ? 'login' : 'checkin', checkin_config: JSON.stringify(config) };
 }
+
+test('a single check-in reuses its refreshed Sub2API password session between both balances and the claim', async () => {
+  const target = configuredSite({ protocol: 'sub2api' });
+  const mock = mockRequests([
+    json(envelope({ access_token: 'first', refresh_token: 'refresh' })),
+    json({}, 401),
+    json(envelope({ access_token: 'rotated', refresh_token: 'next-refresh' })),
+    json(envelope({ balance: 10 })),
+    json(envelope({ claimed_today: false })),
+    json(envelope({ status: { claimed_today: true }, amount: 5 })),
+    json(envelope({ balance: 15 })),
+  ]);
+  const { queryBalance, executeAdapter } = createCheckinSession(mock.request);
+  const before = await queryBalance(target, account);
+  const claim = await executeAdapter({ ...target }, { ...account });
+  const after = await queryBalance({ ...target }, { ...account });
+  assert.deepEqual([before.value, claim.status, after.value], [10, 'success', 15]);
+  for (const result of [before, claim, after]) assert.deepEqual(result.credential, account);
+  assert.deepEqual(mock.calls.map(({ url }) => new URL(url).pathname), [
+    '/api/v1/auth/login', '/api/v1/auth/me', '/api/v1/auth/refresh', '/api/v1/auth/me',
+    '/api/v1/user/checkin', '/api/v1/user/checkin', '/api/v1/auth/me',
+  ]);
+  assert.ok(mock.calls.slice(3).every(({ init }) => new Headers(init.headers).get('authorization') === 'Bearer rotated'));
+});
+
+test('a New API session reuses its cookie and user ID after a failed balance endpoint', async () => {
+  const target = configuredSite({ protocol: 'newapi' });
+  const mock = mockRequests([
+    json({ success: true, data: { id: 21 } }, 200, { 'set-cookie': 'session=temporary; Path=/; HttpOnly' }),
+    json({}, 403),
+    json({ success: true }),
+    json({ success: true, data: { quota: 30 } }),
+    json({ success: true, data: { quota_per_unit: 10, display_in_currency: true } }),
+  ]);
+  const session = createCheckinSession(mock.request);
+  const before = await session.queryBalance(target, account);
+  const claim = await session.executeAdapter(target, account);
+  const after = await session.queryBalance(target, account);
+  assert.deepEqual([before.status, claim.status, after.value], ['needs_action', 'success', 3]);
+  for (const result of [before, claim, after]) assert.deepEqual(result.credential, account);
+  assert.deepEqual(mock.calls.map(({ url }) => new URL(url).pathname), [
+    '/api/user/login', '/api/user/self', '/api/user/checkin', '/api/user/self', '/api/status',
+  ]);
+  for (const { init } of mock.calls.slice(1, 4)) {
+    assert.equal(new Headers(init.headers).get('cookie'), 'session=temporary');
+    assert.equal(new Headers(init.headers).get('new-api-user'), '21');
+  }
+});
+
+test('password login failures are not retried by the claim and do not persist across runs', async () => {
+  const target = configuredSite({ protocol: 'jarvis' });
+  for (const [login, expected] of [
+    [json({ reason: 'TURNSTILE_VERIFICATION_FAILED' }, 400), 'needs_action'],
+    [json({}, 401), 'needs_auth'],
+    [new Error('offline'), 'failed'],
+  ] as const) {
+    const mock = mockRequests([login, json(envelope({ access_token: 'fresh' })), json({ checkin: { done: true } })]);
+    const session = createCheckinSession(mock.request);
+    const balance = await session.queryBalance(target, account);
+    const claim = await session.executeAdapter(target, account);
+    assert.equal(balance.status, expected);
+    assert.equal(claim.status, expected);
+    assert.equal(claim.message, balance.message);
+    assert.equal(mock.calls.length, 1);
+    assert.equal((await createCheckinSession(mock.request).executeAdapter(target, account)).status, 'already');
+    assert.equal(mock.calls.length, 3);
+  }
+});
+
+test('a change of site, owner, protocol or credential discards the previous password session', async () => {
+  const original = { ...configuredSite({ protocol: 'sub2api' }), owner_id: 'first', credential: 'encrypted' };
+  for (const [sitePatch, accountPatch] of [
+    [{ id: 'another' }, {}],
+    [{ owner_id: 'another' }, {}],
+    [{ url: 'https://another.example.com' }, {}],
+    [{ checkin_config: JSON.stringify({ protocol: 'jarvis' }) }, {}],
+    [{ mode: 'account' }, {}],
+    [{ credential: 'replaced' }, {}],
+    [{ user_id: '123' }, {}],
+    [{}, { username: 'another' }],
+    [{}, { password: 'changed' }],
+  ] as const) {
+    const mock = mockRequests([json(envelope({ access_token: 'old' })), json(envelope({ balance: 1 })), json({}, 401)]);
+    const session = createCheckinSession(mock.request);
+    assert.equal((await session.queryBalance(original, account)).value, 1);
+    assert.equal((await session.queryBalance({ ...original, ...sitePatch }, { ...account, ...accountPatch })).status, 'needs_auth');
+    assert.equal(mock.calls.length, 3);
+    assert.equal(new URL(mock.calls[2].url).pathname, '/api/v1/auth/login');
+    assert.equal(new Headers(mock.calls[2].init.headers).has('authorization'), false);
+  }
+});
+
+test('explicit Bearer, Cookie and AgentRouter rewards do not consume cached password sessions', async () => {
+  const target = configuredSite({ protocol: 'newapi' });
+  const mock = mockRequests([
+    json({ success: true, data: { access_token: 'temporary', id: 42 } }),
+    json({}, 403),
+    json({ success: true }),
+    json({ success: true }),
+    json({ success: true, data: { checked_in: false } }),
+    json({ success: true, data: { checked_in: true } }),
+  ]);
+  const session = createCheckinSession(mock.request);
+  await session.queryBalance(target, account);
+  assert.equal((await session.executeAdapter(target, token)).status, 'success');
+  assert.equal((await session.executeAdapter(target, { kind: 'cookie', value: 'session=explicit' })).status, 'success');
+  assert.equal(new Headers(mock.calls[2].init.headers).get('authorization'), 'Bearer ' + token.value);
+  assert.equal(new Headers(mock.calls[3].init.headers).get('cookie'), 'session=explicit');
+  const reward = site('https://agentrouter.org');
+  assert.equal((await session.executeAdapter(reward, account)).status, 'needs_action');
+  assert.equal((await session.executeAdapter(reward, account)).status, 'success');
+  assert.equal(mock.calls.filter(({ url }) => url === reward.url + '/api/user/login?turnstile=').length, 2);
+});
 
 test('Jarvis existing Sub2API selections use the separate perks service and confirm the claimed status', async () => {
   const target = configuredSite({ protocol: 'sub2api' }, 'https://jarvisai.to');

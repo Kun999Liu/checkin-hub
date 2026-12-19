@@ -21,10 +21,10 @@ import {
   X,
 } from 'lucide-react'
 import type { FormEvent, MouseEvent, ReactNode } from 'react'
-import { checkinConfigSchema, validatePublicSiteUrl } from '../shared/checkin'
+import { checkinConfigSchema, hasLoginChallenge, loginChallenges, validatePublicSiteUrl } from '../shared/checkin'
 import type { CheckinConfig, CheckinProtocol } from '../shared/checkin'
 import type { Balance, Run, Site, SiteInput, SiteMode } from './types'
-import { getBalanceDelta, needsSiteAttention, requiresInteractiveVerification, supportsPasswordLogin } from './site-state'
+import { getBalanceDelta, needsSiteAttention, requiresInteractiveVerification, supportsPasswordLogin, usuallyRequiresVerification } from './site-state'
 
 const protocolLabels: Record<CheckinProtocol, string> = {
   sub2api: 'Sub2API',
@@ -52,11 +52,22 @@ export function formatBalanceValue(value: number, currency: 'USD' | 'quota') {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
 }
 
+export function formatBalanceWithUnit(value: number, currency: 'USD' | 'quota') {
+  return formatBalanceValue(value, currency) + (currency === 'quota' ? ' 额度' : '')
+}
+
+function formatBalanceDelta(delta: number, currency: 'USD' | 'quota') {
+  if (delta !== 0 && Math.abs(delta) < 0.005) {
+    return (delta > 0 ? '增加不足 ' : '减少不足 ') + formatBalanceWithUnit(0.01, currency)
+  }
+  return (delta > 0 ? '+' : '') + formatBalanceWithUnit(delta, currency)
+}
+
 export function CheckinBeforeBalance({ balance, label = '签到前余额', emptyLabel = '未能获取' }: { balance: Balance | null; label?: string; emptyLabel?: string }) {
   const detail = balance?.status === 'success' && typeof balance.value === 'number' && balance.currency
-    ? formatBalanceValue(balance.value, balance.currency) + ' · 更新于 ' + formatDate(balance.checkedAt)
+    ? formatBalanceWithUnit(balance.value, balance.currency) + ' · 更新于 ' + formatDate(balance.checkedAt)
     : balance
-      ? (balance.message || emptyLabel) + (balance.checkedAt ? ' · 查询于 ' + formatDate(balance.checkedAt) : '')
+      ? (balance.message.replace(/^签到前余额[：:\s]*/, '') || emptyLabel) + (balance.checkedAt ? ' · 查询于 ' + formatDate(balance.checkedAt) : '')
       : emptyLabel
   return <p className="checkin-before-balance">{label} {detail}</p>
 }
@@ -128,8 +139,9 @@ export function Modal({
 }
 
 function prefersLoginToken(site: Site) {
-  if (!supportsPasswordLogin(site) || site.adapter === 'agentrouter' || site.checkinConfig?.protocol === 'newapi') return false
-  return ['https://xingchiapi.com', 'https://openminds.one', 'https://jarvisai.to'].includes(site.url)
+  if (!supportsPasswordLogin(site) || site.adapter === 'agentrouter') return false
+  if (site.credentialKind === 'password') return requiresInteractiveVerification(site)
+  return usuallyRequiresVerification(site.url)
 }
 
 export function SiteCard({
@@ -239,7 +251,7 @@ export function SiteCard({
       <div className="site-message">
         {site.mode === 'bookmark'
           ? '快捷入口，不参与每日签到。'
-          : needsInteractiveVerification ? '密码登录需要完成原站验证，请改用 Bearer 令牌。'
+          : needsInteractiveVerification ? '请改用登录令牌。若原站已取消额外验证，可重新验证密码。'
           : site.mode === 'account' ? (site.credentialKind === 'password' ? '查询此账户的可用余额，执行前自动登录。' : '查询此账户的可用余额。')
           : site.lastMessage
             ? `${!site.todayStatus && site.lastRunAt ? `上次运行 ${formatDate(site.lastRunAt)} · ` : ''}${site.lastMessage}`
@@ -252,7 +264,7 @@ export function SiteCard({
             <span>{balanceTitle}</span>
             <span className={'balance-state balance-state-' + balanceState.tone}>{balanceState.label}</span>
             {site.mode !== 'account' && (
-              <button type="button" className="icon-button balance-refresh" onClick={() => onRefreshBalance(site)} disabled={busy || !site.enabled || !site.credentialConfigured || needsInteractiveVerification} aria-label={`刷新${site.name}余额`} title={needsInteractiveVerification ? '请先改用 Bearer 令牌' : !site.credentialConfigured ? '请先配置凭据' : '刷新余额'}>
+              <button type="button" className="icon-button balance-refresh" onClick={() => onRefreshBalance(site)} disabled={busy || isRunning || !site.enabled || !site.credentialConfigured || needsInteractiveVerification} aria-label={`刷新${site.name}余额`} title={needsInteractiveVerification ? '请改用令牌或重新验证' : !site.credentialConfigured ? '请先配置凭据' : '刷新余额'}>
                 <RefreshCw size={16} className={refreshingBalance ? 'spin' : undefined} />
               </button>
             )}
@@ -273,7 +285,7 @@ export function SiteCard({
           {site.mode !== 'account' && site.lastRunAt && <CheckinBeforeBalance balance={site.lastCheckinBalance} label="最近签到前余额" emptyLabel="尚未记录" />}
           {site.mode !== 'account' && checkinBalanceDelta !== null && hasBalance && (
             <p className={`checkin-balance-delta ${checkinBalanceDelta > 0 ? 'checkin-balance-delta-positive' : checkinBalanceDelta < 0 ? 'checkin-balance-delta-negative' : ''}`} title="这是当前余额与最近签到前快照的净变化，可能包含签到后的使用或调整。">
-              较最近签到前 {checkinBalanceDelta > 0 ? '+' : ''}{formatBalanceValue(checkinBalanceDelta, balance.currency!)}{balanceIsQuota ? ' 额度' : ''}
+              较最近签到前 {formatBalanceDelta(checkinBalanceDelta, balance.currency!)}
             </p>
           )}
         </div>
@@ -300,7 +312,7 @@ export function SiteCard({
               type="button"
               className="button button-primary button-small site-card-primary"
               onClick={() => onCheckin(site)}
-              disabled={busy || isRunning || queued || !site.enabled}
+              disabled={busy || isRunning || queued || isDone || !site.enabled}
               title={!site.enabled ? '先启用此站点' : undefined}
             >
               {isRunning ? <LoaderCircle className="spin" size={15} /> : queued ? <Clock3 size={15} /> : isDone ? <Check size={15} /> : <Play size={14} fill="currentColor" />}
@@ -319,17 +331,19 @@ export function SiteCard({
           </button>
         )}
         {site.mode === 'account' && site.credentialConfigured && !needsInteractiveVerification && (
-          <button type="button" className="button button-primary button-small site-card-primary" onClick={() => onRefreshBalance(site)} disabled={busy || !site.enabled || !site.credentialConfigured}>
+          <button type="button" className="button button-primary button-small site-card-primary" onClick={() => onRefreshBalance(site)} disabled={busy || isRunning || !site.enabled || !site.credentialConfigured}>
             <RefreshCw size={14} className={refreshingBalance ? 'spin' : undefined} />{refreshingBalance ? '查询中' : '刷新余额'}
           </button>
         )}
         {site.mode === 'bookmark' ? (
           <a className="button button-primary button-small site-card-primary bookmark-open" href={site.url} target="_blank" rel="noopener noreferrer">打开网站 <ArrowUpRight size={14} /></a>
+        ) : needsInteractiveVerification && site.balanceSupported ? (
+          <button type="button" className="button button-outline button-small" onClick={() => onRefreshBalance(site)} disabled={busy || isRunning || !site.enabled} title="用已保存的账号密码再试一次，只查询余额">
+            <RefreshCw size={14} className={refreshingBalance ? 'spin' : undefined} />{refreshingBalance ? '验证中' : '重新验证'}
+          </button>
         ) : site.credentialConfigured ? (
           <button type="button" className="button button-outline button-small" onClick={() => onCredentials(site)} disabled={busy}>
-            <Icon size={14} />
-            {prefersLoginToken(site) && site.credentialKind === 'password' && balance?.status === 'needs_action'
-              && /Turnstile|站点要求验证码或额外验证/.test(balance.message) ? '改用令牌' : '更新凭据'}
+            <Icon size={14} />更新凭据
           </button>
         ) : null}
       </div>
@@ -464,6 +478,7 @@ export function SiteEditorModal({
 
         <label className="field-label" htmlFor="site-url">网站地址</label>
         <input id="site-url" type="url" inputMode="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://example.com" />
+        {site?.lastRunAt && site.url !== url.trim() && <p className="field-help">更改地址会沿用原网站的签到记录和今日状态。要管理另一个网站，请单独添加。</p>}
 
         <label className="field-label" htmlFor="site-mode">管理方式</label>
         <select id="site-mode" value={mode} onChange={(event) => setMode(event.target.value as SiteMode)}>
@@ -611,11 +626,14 @@ export function CredentialsModal({
         </button>
       </div>
       <div className="security-note"><KeyRound size={15} /> 凭据加密保存在服务端，保存后不会再次显示。</div>
+      {site.lastRunAt && <p className="field-help">更新凭据会保留签到记录。若要切换账号，请单独添加网站，避免混用余额和今日签到状态。</p>}
       {(preferToken || kind === 'password') && (
         <div className="agentrouter-note" role="note">
           <CircleAlert size={16} />
           <span>{preferToken
-            ? '此站启用了 Turnstile 人机验证。原站的验证结果仅对当前浏览器有效，建议使用站点提供的 Bearer 登录令牌。'
+            ? hasLoginChallenge(site.balance) && site.balance?.message !== loginChallenges.turnstile
+              ? '原站要求额外验证。请在浏览器登录原站后，将登录令牌填入下方。'
+              : '此站可能要求 Turnstile 人机验证。浏览器中的验证结果无法同步到签到台，建议使用 Bearer 登录令牌。'
             : isAgentRouter ? '登录奖励以站点确认为准。第三方登录或验证码请在原站处理。'
             : '系统会在签到或查余额前自动登录。遇到验证码或双重验证时，需要在原站手动处理。'}</span>
         </div>
@@ -640,7 +658,7 @@ export function CredentialsModal({
             <input id="credential-username" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" placeholder={`用于登录 ${site.name} 的邮箱或账号`} autoFocus />
             <label className="field-label" htmlFor="credential-password">账户密码</label>
             <input id="credential-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" placeholder="输入账户密码" />
-            {preferToken && <p className="field-help">启用人机验证期间，后台仅凭密码无法登录。保存会替换当前凭据。</p>}
+            {preferToken && <p className="field-help">原站要求额外验证时，仅凭密码无法登录。保存会替换当前凭据。</p>}
             <a className="credential-open-link" href={site.url} target="_blank" rel="noopener noreferrer">打开 {site.name} <ArrowUpRight size={13} /></a>
           </>
         ) : (

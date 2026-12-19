@@ -4,7 +4,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CheckinBeforeBalance, ConfirmModal, CredentialsModal, RunRow, SiteCard } from '../src/client/components.tsx';
 import { buildHistoryCsv } from '../src/client/history-export.ts';
-import { getBalanceDelta, intersectSitesById, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin } from '../src/client/site-state.ts';
+import { canRefreshBalance, getBalanceDelta, intersectSitesById, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin } from '../src/client/site-state.ts';
+import { loginChallenges } from '../src/shared/checkin.ts';
 import { HistoryPanel } from '../src/client/HistoryPanel.tsx';
 import type { Site } from '../src/client/types.ts';
 
@@ -53,6 +54,22 @@ test('check-in result keeps the balance captured before execution', () => {
   assert.match(verificationRequired, /站点要求完成验证码/);
 });
 
+test('pre-check-in balances show quota units and explain failed lookups once', () => {
+  const checkedAt = '2026-12-17T01:00:00.000Z';
+  const quota = renderToStaticMarkup(createElement(CheckinBeforeBalance, {
+    balance: { siteId: site.id, status: 'success', message: '签到前余额', value: 1250, currency: 'quota', checkedAt },
+  }));
+  assert.match(quota, /签到前余额 1,250\.00 额度 · 更新于/);
+  for (const label of ['签到前余额', '最近签到前余额']) {
+    const unavailable = renderToStaticMarkup(createElement(CheckinBeforeBalance, {
+      label, emptyLabel: '尚未记录',
+      balance: { siteId: site.id, status: 'failed', message: '签到前余额未能获取', value: null, currency: null, checkedAt },
+    }));
+    assert.ok(unavailable.includes(label + ' 未能获取 · 查询于'));
+    assert.equal(unavailable.match(/签到前余额/g)?.length, 1);
+  }
+});
+
 test('site card keeps the latest pre-check-in balance visible', () => {
   const markup = renderToStaticMarkup(createElement(SiteCard, {
     site: { ...site, mode: 'checkin', lastRunAt: '2026-12-17T01:00:00.000Z', lastCheckinBalance: { siteId: site.id, status: 'success', message: 'captured', value: 35, currency: 'USD', checkedAt: '2026-12-17T01:00:00.000Z' } },
@@ -85,8 +102,34 @@ test('site card explains current balance change without calling it a reward', ()
 
   const before = { siteId: site.id, status: 'success' as const, message: '', value: 35, currency: 'USD' as const, checkedAt: '2026-12-17T01:00:00.000Z' };
   assert.equal(getBalanceDelta({ ...before, value: 40, checkedAt: '2026-12-17T00:59:59.000Z' }, before), null);
+  assert.equal(getBalanceDelta(before, before), null);
+  assert.equal(getBalanceDelta({ ...before, value: 40 }, before), null);
+  assert.equal(getBalanceDelta({ ...before, checkedAt: '2026-12-17T01:00:01.000Z' }, before), 0);
+  assert.equal(getBalanceDelta({ ...before, value: -0, checkedAt: '2026-12-17T01:00:01.000Z' }, { ...before, value: 0 }), 0);
   assert.equal(getBalanceDelta({ ...before, value: 40, currency: 'quota' }, before), null);
   assert.equal(getBalanceDelta({ ...before, value: 40, checkedAt: '2026-12-17T01:00:01.000Z' }, before), 5);
+});
+
+test('balance changes distinguish small movements from an unchanged balance', () => {
+  const before = { siteId: site.id, status: 'success' as const, message: '', value: 35, checkedAt: '2026-12-17T01:00:00.000Z' };
+  for (const [value, currency, expected] of [
+    [35.00001, 'USD', '增加不足 $0.01'],
+    [34.99999, 'USD', '减少不足 $0.01'],
+    [35, 'USD', '$0.00'],
+    [35.001, 'quota', '增加不足 0.01 额度'],
+    [32, 'quota', '-3.00 额度'],
+  ] as const) {
+    const markup = renderToStaticMarkup(createElement(SiteCard, {
+      site: {
+        ...site, mode: 'checkin', lastRunAt: before.checkedAt, lastCheckinBalance: { ...before, currency },
+        balance: { ...before, value, currency, checkedAt: '2026-12-17T01:00:05.000Z' },
+      },
+      busy: false, running: false, refreshingBalance: false,
+      onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
+    }));
+    assert.ok(markup.includes('较最近签到前 ' + expected));
+    assert.doesNotMatch(markup, /较最近签到前 [+-]\$?0\.00/);
+  }
 });
 
 test('historical run rows display the stored pre-check-in balance', () => {
@@ -209,6 +252,32 @@ test('site card directs blocked password logins to token setup', () => {
   assert.doesNotMatch(accountMarkup, /刷新余额/);
 });
 
+test('only refresh eligible balances in each scope and allow a successful password check to restore a site', () => {
+  const challenge = { siteId: site.id, status: 'needs_action' as const, value: null, currency: null, message: loginChallenges.turnstile, checkedAt: '2026-12-17T01:20:00.000Z' };
+  const blocked = { ...site, id: 'blocked', url: 'https://xingchiapi.com', mode: 'checkin' as const, credentialKind: 'password' as const, balance: challenge };
+  const verified = { ...blocked, id: 'verified', balance: { ...challenge, status: 'success' as const, value: 7, currency: 'USD' as const, message: '已更新' } };
+  const accounts: Site[] = [
+    site, blocked, verified, { ...site, enabled: false }, { ...site, credentialConfigured: false },
+    { ...site, balanceSupported: false }, { ...site, status: 'running' }, { ...site, mode: 'bookmark' },
+  ];
+  assert.deepEqual(accounts.filter(canRefreshBalance), [site, verified]);
+  assert.deepEqual(intersectSitesById([blocked, verified], accounts.filter(canRefreshBalance)), [verified]);
+  const password = { ...blocked, url: 'https://example.com' };
+  for (const message of Object.values(loginChallenges)) {
+    const target = { ...password, balance: { ...challenge, message } };
+    const markup = renderToStaticMarkup(createElement(SiteCard, {
+      site: target, busy: false, running: false, refreshingBalance: false,
+      onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
+    }));
+    assert.equal((markup.match(/改用令牌<\/button>/g) ?? []).length, 1);
+    assert.match(markup, /重新验证<\/button>/);
+    assert.equal(canRefreshBalance(target), false);
+    assert.equal(canRefreshBalance({ ...target, credentialKind: 'bearer' }), true);
+  }
+  assert.equal(requiresInteractiveVerification({ ...blocked, balance: { ...challenge, message: '登录请求过于频繁，请稍后再试' } }), false);
+  assert.equal(requiresInteractiveVerification({ ...password, balance: { ...challenge, message: '网站要求验证或用户 ID，请打开网站核实' } }), false);
+});
+
 test('password-capable sites default to the account password form with a fallback selector', () => {
   const markup = renderToStaticMarkup(createElement(CredentialsModal, {
     site: { ...site, credentialKind: 'bearer' },
@@ -274,6 +343,13 @@ test('batch results resolve lock collisions from dashboard status and remain ret
   assert.equal(previousFailure[0].status, 'running');
   assert.match(previousFailure[0].message, /等待本次/);
   assert.equal(reconcileRunningBatchResults([pending], [{ ...site, status: 'idle', todayStatus: null, lastRunAt: previousRunAt[site.id] }], previousRunAt)[0].status, 'running');
+  const released = reconcileRunningBatchResults([pending], [{ ...site, lastRunAt: previousRunAt[site.id] }], previousRunAt, false);
+  assert.equal(released[0].status, 'failed');
+  assert.match(released[0].message, /本次未签到，请重试/);
+  const balanceBefore = { siteId: site.id, status: 'success' as const, value: 0, currency: 'USD' as const, checkedAt: '2026-12-17T00:00:00.000Z', message: '签到前余额' };
+  const running = { ...site, status: 'running' as const, lastRunAt: '2026-12-17T00:00:00.000Z', lastCheckinBalance: balanceBefore };
+  assert.deepEqual(reconcileRunningBatchResults([pending], [running], previousRunAt)[0].balanceBefore, balanceBefore);
+  assert.equal(reconcileRunningBatchResults([pending], [{ ...running, lastRunAt: previousRunAt[site.id] }], previousRunAt)[0].balanceBefore, undefined);
 });
 
 test('history groups records by Shanghai calendar day and exposes filtering controls', () => {
@@ -323,4 +399,14 @@ test('history CSV exports Beijing timestamps and neutralizes spreadsheet formula
   assert.match(csv, /"2026-12-17 09:30:00"/);
   assert.match(csv, /"请求失败, ""请重试""\n稍后再试"/);
   assert.match(csv, /"\$35\.00"/);
+});
+
+test('history CSV distinguishes raw quota from dollar amounts', () => {
+  const csv = buildHistoryCsv([{
+    id: 'history-quota', siteId: site.id, siteName: site.name,
+    status: 'success', message: '签到成功', trigger: 'scheduled',
+    startedAt: '2026-12-17T01:30:00.000Z', finishedAt: '2026-12-17T01:30:01.000Z', day: '2026-12-17',
+    balanceBefore: { siteId: site.id, status: 'success', message: '签到前余额', value: 1250, currency: 'quota', checkedAt: '2026-12-17T01:00:00.000Z' },
+  }]);
+  assert.match(csv, /"1,250\.00 额度"/);
 });

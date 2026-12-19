@@ -32,7 +32,7 @@ export async function runSite(
   let started = false;
   let refreshBalance = false;
   try {
-    const fresh = await getSite(env, site.id, ownerId);
+    let fresh = await getSite(env, site.id, ownerId);
     if (!fresh || !fresh.enabled || !['checkin', 'login'].includes(fresh.mode)) return { siteId: site.id, status: 'failed', message: '此网站已停用或未启用签到' };
     const executionDate = new Date(scheduledTime ?? now);
     const day = localDay(executionDate);
@@ -61,6 +61,13 @@ export async function runSite(
       if (latest && (now - Date.parse(latest.attempted_at) < 60 * 60 * 1000 || !['failed', 'running'].includes(latest.status))) {
         return { siteId: site.id, status: 'failed', message: '距离上次自动签到不足一小时，稍后再试' };
       }
+    }
+
+    if (trigger === 'scheduled' && !execute && supportsBalance(fresh)) {
+      await runBalance(env, site.id, ownerId, undefined, token).catch(() => undefined);
+      const updatedSite = await getSite(env, site.id, ownerId);
+      if (!updatedSite || !updatedSite.enabled) return { siteId: site.id, status: 'failed', message: '此网站已停用或已移除' };
+      fresh = updatedSite;
     }
 
     const balanceBefore = supportsBalance(fresh)

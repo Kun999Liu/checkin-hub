@@ -10,6 +10,7 @@ export async function runBalance(
   siteId: string,
   ownerId = 'owner',
   execute: (site: SiteRow, credential: Credential) => Promise<BalanceResult> = queryBalance,
+  existingLockToken?: string,
 ): Promise<BalanceSnapshot> {
   const snapshot = (result: BalanceResult): BalanceSnapshot => ({
     siteId, status: result.status, message: result.message,
@@ -23,12 +24,18 @@ export async function runBalance(
   ]);
   if (!account || account.disabled || !site || !site.enabled) return snapshot({ status: 'needs_action', message: '账号或网站已停用' });
   if (!supportsBalance(site)) return snapshot({ status: 'needs_action', message: '当前网站协议尚不支持余额查询' });
-  const token = crypto.randomUUID();
+  const token = existingLockToken ?? crypto.randomUUID();
   const now = Date.now();
-  const lock = await env.DB.prepare(
-    'INSERT INTO execution_locks(site_id, token, expires_at) VALUES (?, ?, ?) ON CONFLICT(site_id) DO UPDATE SET token = excluded.token, expires_at = excluded.expires_at WHERE execution_locks.expires_at <= ?',
-  ).bind(siteId, token, now + 120000, now).run();
-  if (!lock.meta.changes) return snapshot({ status: 'needs_action', message: '网站正在处理请求，请稍后刷新余额' });
+  if (existingLockToken) {
+    const lock = await env.DB.prepare('SELECT site_id FROM execution_locks WHERE site_id = ? AND token = ? AND expires_at > ?')
+      .bind(siteId, token, now).first();
+    if (!lock) return snapshot({ status: 'needs_action', message: '签到执行锁已失效，无法刷新签到前余额' });
+  } else {
+    const lock = await env.DB.prepare(
+      'INSERT INTO execution_locks(site_id, token, expires_at) VALUES (?, ?, ?) ON CONFLICT(site_id) DO UPDATE SET token = excluded.token, expires_at = excluded.expires_at WHERE execution_locks.expires_at <= ?',
+    ).bind(siteId, token, now + 120000, now).run();
+    if (!lock.meta.changes) return snapshot({ status: 'needs_action', message: '网站正在处理请求，请稍后刷新余额' });
+  }
   try {
     const fresh = await getSite(env, siteId, ownerId);
     if (!fresh || !fresh.enabled || !supportsBalance(fresh)) return snapshot({ status: 'needs_action', message: '网站配置刚刚发生变化，请刷新页面' });
@@ -60,7 +67,7 @@ export async function runBalance(
     if (!saved.meta.changes) return snapshot({ status: 'needs_action', message: '网站授权刚刚发生变化，请重新刷新余额' });
     return value;
   } finally {
-    await env.DB.prepare('DELETE FROM execution_locks WHERE site_id = ? AND token = ?').bind(siteId, token).run();
+    if (!existingLockToken) await env.DB.prepare('DELETE FROM execution_locks WHERE site_id = ? AND token = ?').bind(siteId, token).run();
   }
 }
 

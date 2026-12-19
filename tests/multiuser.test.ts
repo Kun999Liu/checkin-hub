@@ -156,8 +156,9 @@ test('scheduled runs use each active account own Shanghai hour and disable inact
   const disabled = await addSite('schedule-disabled-site', 'schedule-disabled', true, true);
   await addSite('schedule-off-site', 'schedule-off', true, true);
   const calls: string[] = [];
-  const upstream = mock.method(globalThis, 'fetch', async (_input: unknown, init?: RequestInit) => {
+  const upstream = mock.method(globalThis, 'fetch', async (input: unknown, init?: RequestInit) => {
     calls.push(new Headers(init?.headers).get('Authorization') ?? '');
+    if (new URL(String(input)).pathname === '/api/v1/auth/me') return Response.json({ code: 0, data: { balance: 25 } });
     return Response.json({ code: 0, data: { claimed_today: true } });
   });
   const day = localDay();
@@ -165,16 +166,19 @@ test('scheduled runs use each active account own Shanghai hour and disable inact
     await runScheduled(env, Date.parse(`${day}T08:00:00+08:00`));
     assert.deepEqual(calls, []);
     await runScheduled(env, Date.parse(`${day}T09:00:00+08:00`));
-    assert.deepEqual(calls, [`Bearer test-token-${early.id}`, `Bearer test-token-${early.id}`]);
+    assert.deepEqual(calls, [`Bearer test-token-${early.id}`, `Bearer test-token-${early.id}`, `Bearer test-token-${early.id}`]);
     await runScheduled(env, Date.parse(`${day}T10:00:00+08:00`));
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
     await runScheduled(env, Date.parse(`${day}T11:00:00+08:00`));
-    assert.deepEqual(calls, [`Bearer test-token-${early.id}`, `Bearer test-token-${early.id}`, `Bearer test-token-${late.id}`, `Bearer test-token-${late.id}`]);
+    assert.deepEqual(calls, [
+      `Bearer test-token-${early.id}`, `Bearer test-token-${early.id}`, `Bearer test-token-${early.id}`,
+      `Bearer test-token-${late.id}`, `Bearer test-token-${late.id}`, `Bearer test-token-${late.id}`,
+    ]);
     await runScheduled(env, Date.parse(`${day}T12:00:00+08:00`));
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 6);
     const blocked = await runSite(env, disabled, 'manual');
     assert.equal(blocked.status, 'failed');
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 6);
     const disabledRuns = await env.DB.prepare('SELECT COUNT(*) AS count FROM runs WHERE owner_id = ?').bind('schedule-disabled').first<{ count: number }>();
     assert.equal(disabledRuns?.count, 0);
     const earlyRuns = (await getDashboard(env, 'schedule-early')).runs;
@@ -183,6 +187,8 @@ test('scheduled runs use each active account own Shanghai hour and disable inact
     assert.equal(lateRuns.length, 1);
     assert.equal(earlyRuns[0].siteId, early.id);
     assert.equal(lateRuns[0].siteId, late.id);
+    assert.equal(earlyRuns[0].balanceBefore?.value, 25);
+    assert.equal(lateRuns[0].balanceBefore?.value, 25);
   } finally {
     upstream.mock.restore();
   }

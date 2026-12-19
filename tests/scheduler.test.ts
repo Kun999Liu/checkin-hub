@@ -58,10 +58,14 @@ test('scheduled OmniAI accepts a string amount and stores a confirmed success', 
   const site = await addSite(ownerId, 'scheduler-omniai-site', 'https://sub.omniai.cc');
   let confirmed = false;
   const requests: string[] = [];
+  const balanceRefreshLockTokens: (string | null)[] = [];
+  const checkinLockTokens: (string | null)[] = [];
   const upstream = mock.method(globalThis, 'fetch', async (input: unknown, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
     const path = new URL(String(input)).pathname;
     requests.push(`${method} ${path}`);
+    if (path === '/api/v1/auth/me') balanceRefreshLockTokens.push((await env.DB.prepare('SELECT token FROM execution_locks WHERE site_id = ?').bind(site.id).first<{ token: string }>())?.token ?? null);
+    if (path === '/api/checkin/status') checkinLockTokens.push((await env.DB.prepare('SELECT token FROM execution_locks WHERE site_id = ?').bind(site.id).first<{ token: string }>())?.token ?? null);
     if (method === 'POST') {
       confirmed = true;
       return Response.json({ code: 0, data: { amount: '418.00000000', checked_in: true } });
@@ -74,13 +78,17 @@ test('scheduled OmniAI accepts a string amount and stores a confirmed success', 
   const clock = mock.method(Date, 'now', () => now);
   try {
     await runScheduled(env, now);
-    const run = await env.DB.prepare('SELECT status, trigger FROM runs WHERE owner_id = ? AND site_id = ?').bind(ownerId, site.id).first();
-    assert.deepEqual({ ...run }, { status: 'success', trigger: 'scheduled' });
-    assert.deepEqual(requests, ['GET /api/checkin/status', 'POST /api/checkin', 'GET /api/checkin/status', 'GET /api/v1/auth/me']);
+    const run = await env.DB.prepare('SELECT status, trigger, balance_before_value, balance_before_currency FROM runs WHERE owner_id = ? AND site_id = ?').bind(ownerId, site.id).first();
+    assert.deepEqual({ status: run?.status, trigger: run?.trigger }, { status: 'success', trigger: 'scheduled' });
+    assert.ok(balanceRefreshLockTokens[0]);
+    assert.equal(balanceRefreshLockTokens[0], checkinLockTokens[0]);
+    assert.notEqual(balanceRefreshLockTokens[1], balanceRefreshLockTokens[0]);
+    assert.deepEqual({ value: run?.balance_before_value, currency: run?.balance_before_currency }, { value: 42.5, currency: 'USD' });
+    assert.deepEqual(requests, ['GET /api/v1/auth/me', 'GET /api/checkin/status', 'POST /api/checkin', 'GET /api/checkin/status', 'GET /api/v1/auth/me']);
 
     now += 60 * 60 * 1000;
     await runScheduled(env, now);
-    assert.equal(upstream.mock.callCount(), 4);
+    assert.equal(upstream.mock.callCount(), 5);
   } finally {
     clock.mock.restore();
     upstream.mock.restore();
@@ -102,20 +110,20 @@ test('scheduled failures retry hourly, ignore manual failures, and stop after th
   const clock = mock.method(Date, 'now', () => now);
   try {
     await runScheduled(env, now);
-    assert.equal(upstream.mock.callCount(), 2);
+    assert.equal(upstream.mock.callCount(), 3);
     now += 30 * 60 * 1000;
     await runScheduled(env, now);
-    assert.equal(upstream.mock.callCount(), 2);
+    assert.equal(upstream.mock.callCount(), 3);
 
     now += 30 * 60 * 1000;
     await runScheduled(env, now);
-    assert.equal(upstream.mock.callCount(), 4);
-    now += 60 * 60 * 1000;
-    await runScheduled(env, now);
     assert.equal(upstream.mock.callCount(), 6);
     now += 60 * 60 * 1000;
     await runScheduled(env, now);
-    assert.equal(upstream.mock.callCount(), 6);
+    assert.equal(upstream.mock.callCount(), 9);
+    now += 60 * 60 * 1000;
+    await runScheduled(env, now);
+    assert.equal(upstream.mock.callCount(), 9);
 
     const count = await env.DB.prepare("SELECT COUNT(*) AS count FROM runs WHERE owner_id = ? AND site_id = ? AND trigger = 'scheduled' AND day = ?")
       .bind(ownerId, site.id, day).first<{ count: number }>();
@@ -140,9 +148,10 @@ test('scheduled needs_auth and needs_action results stop further automatic attem
       await runScheduled(env, now);
       const run = await env.DB.prepare('SELECT status FROM runs WHERE owner_id = ? AND site_id = ?').bind(ownerId, site.id).first<{ status: string }>();
       assert.equal(run?.status, expectedStatus);
+      const requestsAfterFirstAttempt = upstream.mock.callCount();
       now += 60 * 60 * 1000;
       await runScheduled(env, now);
-      assert.equal(upstream.mock.callCount(), 1);
+      assert.equal(upstream.mock.callCount(), requestsAfterFirstAttempt);
     } finally {
       clock.mock.restore();
       upstream.mock.restore();

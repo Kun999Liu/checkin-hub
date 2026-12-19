@@ -256,18 +256,21 @@ test('scheduled runs respect Shanghai hour, opt-in, failed manual attempts and d
   await database.prepare('INSERT INTO runs(id,site_id,site_name,trigger,status,message,started_at,day) VALUES (?,?,?,?,?,?,?,?)')
     .bind('failed-manual', id, '定时测试', 'manual', 'failed', '之前手动失败', new Date().toISOString(), day).run();
   await database.prepare("UPDATE user_settings SET auto_enabled = 1, daily_hour = 9 WHERE owner_id = 'owner'").run();
-  const upstream = mock.method(globalThis, 'fetch', async (_input: unknown, init?: RequestInit) => {
+  const upstream = mock.method(globalThis, 'fetch', async (input: unknown, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/v1/auth/me') return Response.json({ code: 0, data: { balance: 25 } });
     return Response.json({ code: 0, data: init?.method === 'POST' ? { status: { claimed_today: true }, amount: 1 } : { enabled: true, claimed_today: false } });
   });
   try {
     await runScheduled(env, Date.parse(`${day}T08:00:00+08:00`));
     assert.equal(upstream.mock.callCount(), 0);
     await runScheduled(env, Date.parse(`${day}T09:00:00+08:00`));
-    assert.equal(upstream.mock.callCount(), 3);
-    const run: any = await database.prepare("SELECT status, trigger FROM runs WHERE site_id = ? AND trigger = 'scheduled'").bind(id).first();
-    assert.deepEqual({ ...run }, { status: 'success', trigger: 'scheduled' });
+    assert.equal(upstream.mock.callCount(), 4);
+    const run: any = await database.prepare("SELECT status, trigger, balance_before_value, balance_before_currency, balance_before_checked_at FROM runs WHERE site_id = ? AND trigger = 'scheduled'").bind(id).first();
+    assert.deepEqual({ status: run.status, trigger: run.trigger, balanceBefore: run.balance_before_value, currency: run.balance_before_currency }, { status: 'success', trigger: 'scheduled', balanceBefore: 25, currency: 'USD' });
+    assert.ok(run.balance_before_checked_at);
     await runScheduled(env, Date.parse(`${day}T10:00:00+08:00`));
-    assert.equal(upstream.mock.callCount(), 3);
+    assert.equal(upstream.mock.callCount(), 4);
   } finally {
     upstream.mock.restore();
   }

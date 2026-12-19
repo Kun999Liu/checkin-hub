@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { CheckinBeforeBalance, CredentialsModal, SiteCard } from '../src/client/components.tsx';
-import { isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin, visibleEligibleSites } from '../src/client/site-state.ts';
+import { CheckinBeforeBalance, ConfirmModal, CredentialsModal, SiteCard } from '../src/client/components.tsx';
+import { intersectSitesById, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin } from '../src/client/site-state.ts';
 import { HistoryPanel } from '../src/client/HistoryPanel.tsx';
 import type { Site } from '../src/client/types.ts';
 
@@ -97,14 +97,37 @@ test('attention filtering distinguishes disabled sites, bookmarks, authorization
   assert.equal(isSiteComplete({ ...site, mode: 'checkin', todayStatus: 'already' }), true);
 });
 
-test('filtered batch targets only include eligible sites in the visible list order', () => {
+test('batch site intersection preserves view order and excludes non-eligible accounts', () => {
   const first = { ...site, id: 'first', mode: 'checkin' as const };
   const second = { ...site, id: 'second', mode: 'checkin' as const };
   const visibleAccount = { ...site, id: 'account' };
   assert.deepEqual(
-    visibleEligibleSites([second, visibleAccount, first], [first, second]).map((item) => item.id),
+    intersectSitesById([second, visibleAccount, first], [first, second]).map((item) => item.id),
     ['second', 'first'],
   );
+});
+
+test('site cards expose accessible selection controls and selected styling', () => {
+  const markup = renderToStaticMarkup(createElement(SiteCard, {
+    site, selected: true, onToggleSelection() {},
+    busy: false, running: false, refreshingBalance: false,
+    onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
+  }));
+  assert.match(markup, /site-card--selected/);
+  assert.match(markup, /type="checkbox" aria-label="选择余额站点" checked=""/);
+});
+
+test('bulk site confirmation clearly states action and scope', () => {
+  const markup = renderToStaticMarkup(createElement(ConfirmModal, {
+    title: '停用 2 个网站？',
+    message: '将停用所选 2 个网站；正在运行的签到不会被中断。',
+    busy: false, confirmLabel: '确认停用', confirmTone: 'primary', icon: 'power',
+    onClose() {}, onConfirm() {},
+  }));
+  assert.match(markup, /将停用所选 2 个网站/);
+  assert.match(markup, /正在运行的签到不会被中断/);
+  assert.match(markup, /确认停用/);
+  assert.doesNotMatch(markup, /删除网站/);
 });
 
 test('password credentials show account login state without token expiry warnings', () => {

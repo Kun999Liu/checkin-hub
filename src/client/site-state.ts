@@ -1,9 +1,9 @@
 import { protocolSupportsPassword } from '../shared/checkin'
 import type { CheckinResult, Site } from './types'
 
-export function visibleEligibleSites(visibleSites: Site[], eligibleSites: Site[]) {
+export function intersectSitesById(orderedSites: Site[], eligibleSites: Site[]) {
   const eligibleIds = new Set(eligibleSites.map((site) => site.id))
-  return visibleSites.filter((site) => eligibleIds.has(site.id))
+  return orderedSites.filter((site) => eligibleIds.has(site.id))
 }
 
 export function reconcileRunningBatchResults(results: CheckinResult[], sites: Site[], previousRunAt: Record<string, string | null>) {

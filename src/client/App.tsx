@@ -17,6 +17,7 @@ import {
   LogOut,
   Plus,
   Play,
+  Power,
   RefreshCw,
   RotateCcw,
   Search,
@@ -29,7 +30,7 @@ import { ApiError, api } from './api'
 import { AccountModal, UserManagement } from './accounts'
 import { HistoryPanel } from './HistoryPanel'
 import { ModelCheckModal } from './ModelCheckModal'
-import { isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, requiresPasswordLogin, visibleEligibleSites } from './site-state'
+import { intersectSitesById, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, requiresPasswordLogin } from './site-state'
 import {
   ConfirmModal,
   CheckinBeforeBalance,
@@ -47,11 +48,12 @@ import type { Balance, CheckinResult, Dashboard, Session, Site, SiteInput } from
 
 type Section = 'overview' | 'history' | 'automation' | 'users'
 type SiteFilter = 'all' | 'checkin' | 'account' | 'bookmark' | 'attention' | 'completed'
-type BatchRun = { siteIds: string[]; results: CheckinResult[] | null; balancesBefore: Record<string, Balance | null>; previousRunAt: Record<string, string | null>; loadingBalanceBefore: boolean; balanceBeforeError: string | null; scope: 'all' | 'filtered' | 'single' }
+type BatchRun = { siteIds: string[]; results: CheckinResult[] | null; balancesBefore: Record<string, Balance | null>; previousRunAt: Record<string, string | null>; loadingBalanceBefore: boolean; balanceBeforeError: string | null; scope: 'all' | 'filtered' | 'selected' | 'single' }
 type DialogState =
   | { type: 'site'; site: Site | null }
   | { type: 'credentials'; site: Site }
   | { type: 'delete'; site: Site }
+  | { type: 'bulk-toggle'; enabled: boolean; siteIds: string[] }
   | { type: 'model-check' }
   | { type: 'account' }
   | null
@@ -232,6 +234,7 @@ function App() {
   const [filter, setFilter] = useState<SiteFilter>('all')
   const [search, setSearch] = useState('')
   const [siteSort, setSiteSort] = useState('default')
+  const [selectedSiteIds, setSelectedSiteIds] = useState<string[]>([])
   const [batchRun, setBatchRun] = useState<BatchRun | null>(null)
   const [batchPanelOpen, setBatchPanelOpen] = useState(false)
   const [syncFailed, setSyncFailed] = useState(false)
@@ -256,6 +259,7 @@ function App() {
     setFilter('all')
     setSearch('')
     setSiteSort('default')
+    setSelectedSiteIds([])
     setBatchRun(null)
     setBatchPanelOpen(false)
     setSyncFailed(false)
@@ -357,6 +361,14 @@ function App() {
   }, [dashboard?.settings.dailyHour])
 
   useEffect(() => {
+    const availableIds = new Set(dashboard?.sites.map((site) => site.id) ?? [])
+    setSelectedSiteIds((current) => {
+      const next = current.filter((id) => availableIds.has(id))
+      return next.length === current.length ? current : next
+    })
+  }, [dashboard?.sites])
+
+  useEffect(() => {
     if (!session?.authenticated) return
     const hasRunningSite = dashboard?.sites.some((site) => site.status === 'running') ?? false
     const interval = hasRunningSite || busyAction?.startsWith('checkin') ? 2000 : 30000
@@ -412,8 +424,17 @@ function App() {
     && (!requiresPasswordLogin(site) || site.credentialKind === 'password') && !requiresInteractiveVerification(site))
   const pendingSites = readySites.filter((site) => !isSiteComplete(site))
   const retryableSites = readySites.filter((site) => site.todayStatus === 'failed')
-  const visiblePendingSites = visibleEligibleSites(visibleSites, pendingSites)
-  const visibleRetryableSites = visibleEligibleSites(visibleSites, retryableSites)
+  const visiblePendingSites = intersectSitesById(visibleSites, pendingSites)
+  const visibleRetryableSites = intersectSitesById(visibleSites, retryableSites)
+  const selectedIds = new Set(selectedSiteIds)
+  const selectedSites = sites.filter((site) => selectedIds.has(site.id))
+  const selectedPendingSites = intersectSitesById(selectedSites, pendingSites)
+  const selectedRetryableSites = intersectSitesById(selectedSites, retryableSites)
+  const selectedEnabledSites = selectedSites.filter((site) => site.enabled)
+  const selectedDisabledSites = selectedSites.filter((site) => !site.enabled)
+  const visibleSelectionCount = visibleSites.filter((site) => selectedIds.has(site.id)).length
+  const allVisibleSelected = visibleSites.length > 0 && visibleSelectionCount === visibleSites.length
+  const selectedOutsideViewCount = selectedSites.length - visibleSelectionCount
   const hasScopedView = filter !== 'all' || Boolean(search.trim())
   const batchResults = batchRun?.results ?? []
   const settledBatchIds = new Set(batchResults.filter((result) => result.status !== 'running').map((result) => result.siteId))
@@ -526,11 +547,12 @@ function App() {
     }
   }
 
-  async function runCheckin(options: { site?: Site; retryOnly?: boolean; targets?: Site[] } = {}) {
+  async function runCheckin(options: { site?: Site; retryOnly?: boolean; targets?: Site[]; scope?: 'filtered' | 'selected' } = {}) {
     if (actionBusy || checkinRef.current) return
-    const { site, retryOnly = false, targets: scopedTargets } = options
+    const { site, retryOnly = false, targets: scopedTargets, scope } = options
     const targets = site ? [site] : scopedTargets ?? (retryOnly ? retryableSites : pendingSites)
     if (!targets.length) return
+    const batchScope = site ? 'single' : scope ?? 'all'
     const generation = workspaceGeneration.current
     const balanceTargets = targets.filter((target) => target.balanceSupported && target.credentialConfigured)
     checkinRef.current = true
@@ -541,10 +563,10 @@ function App() {
       previousRunAt: Object.fromEntries(targets.map((target) => [target.id, target.lastRunAt])),
       loadingBalanceBefore: balanceTargets.length > 0,
       balanceBeforeError: null,
-      scope: site ? 'single' : scopedTargets ? 'filtered' : 'all',
+      scope: batchScope,
     })
     setBatchPanelOpen(true)
-    setBusyAction(site ? `checkin:${site.id}` : scopedTargets ? 'checkin:filtered' : 'checkin:all')
+    setBusyAction(site ? `checkin:${site.id}` : batchScope === 'all' ? 'checkin:all' : `checkin:${batchScope}`)
     setAppError('')
     try {
       if (balanceTargets.length) {
@@ -730,6 +752,61 @@ function App() {
     }
   }
 
+  function toggleVisibleSiteSelection() {
+    const visibleIds = new Set(visibleSites.map((site) => site.id))
+    if (!visibleIds.size) return
+    setSelectedSiteIds((current) => {
+      const allSelected = [...visibleIds].every((id) => current.includes(id))
+      return allSelected
+        ? current.filter((id) => !visibleIds.has(id))
+        : [...new Set([...current, ...visibleIds])]
+    })
+  }
+
+  async function bulkToggleSites(siteIds: string[], enabled: boolean) {
+    if (actionBusy) return
+    const targets = sites.filter((site) => siteIds.includes(site.id) && site.enabled !== enabled)
+    if (!targets.length) {
+      setDialog(null)
+      showNotice(`所选网站已全部${enabled ? '启用' : '停用'}。`)
+      return
+    }
+    const generation = workspaceGeneration.current
+    setBusyAction('bulk-site-toggle')
+    setAppError('')
+    const succeededIds: string[] = []
+    const failedIds: string[] = []
+    try {
+      for (let index = 0; index < targets.length; index += 5) {
+        const group = targets.slice(index, index + 5)
+        const results = await Promise.allSettled(group.map((site) => api.updateSite(site.id, { enabled })))
+        if (generation !== workspaceGeneration.current) return
+        let authorizationError: unknown = null
+        results.forEach((result, resultIndex) => {
+          if (result.status === 'fulfilled') succeededIds.push(group[resultIndex].id)
+          else if (isUnauthorized(result.reason)) authorizationError ??= result.reason
+          else failedIds.push(group[resultIndex].id)
+        })
+        if (authorizationError) {
+          handleError(authorizationError)
+          return
+        }
+      }
+      if (generation !== workspaceGeneration.current) return
+      setDialog(null)
+      setSelectedSiteIds((current) => current.filter((id) => !succeededIds.includes(id)))
+      await refreshDashboard(false)
+      if (generation !== workspaceGeneration.current) return
+      showNotice(failedIds.length
+        ? `已${enabled ? '启用' : '停用'} ${succeededIds.length} 个站点；${failedIds.length} 个未成功，仍保留选中以便重试。`
+        : `已${enabled ? '启用' : '停用'} ${succeededIds.length} 个站点。` , failedIds.length ? 'attention' : 'success')
+    } catch (error) {
+      if (generation === workspaceGeneration.current) handleError(error)
+    } finally {
+      if (generation === workspaceGeneration.current) setBusyAction(null)
+    }
+  }
+
   async function updateSettings(values: { autoEnabled: boolean; dailyHour: number }) {
     if (actionBusy || !dashboard) return
     const generation = workspaceGeneration.current
@@ -886,7 +963,29 @@ function App() {
             </label>
             </div>
           </div>
-          <div className="site-results-count"><span>显示 {visibleSites.length} / {sites.length} 个网站</span>{hasScopedView && <button type="button" className="text-action" onClick={() => { setFilter('all'); setSearch('') }}><X size={13} /> 清除筛选</button>}</div>
+          <div className="site-results-count">
+            <span>显示 {visibleSites.length} / {sites.length} 个网站{selectedSites.length > 0 ? ` · 已选 ${selectedSites.length}` : ''}</span>
+            <div className="site-results-controls">
+              {visibleSites.length > 0 && <button type="button" className="text-action" onClick={toggleVisibleSiteSelection} disabled={actionBusy}>{allVisibleSelected ? '取消选择当前列表' : `选择当前列表 · ${visibleSites.length}`}</button>}
+              {hasScopedView && <button type="button" className="text-action" onClick={() => { setFilter('all'); setSearch('') }}><X size={13} /> 清除筛选</button>}
+            </div>
+          </div>
+
+          {selectedSites.length > 0 && (
+            <section className="site-selection-actions" aria-label="所选网站批量操作">
+              <div className="site-selection-summary" aria-live="polite">
+                <strong>已选 {selectedSites.length} 个网站</strong>
+                <span>{selectedOutsideViewCount > 0 ? `其中 ${selectedOutsideViewCount} 个当前被筛选隐藏，` : ''}签到目标 {selectedPendingSites.length} 个，失败可重试 {selectedRetryableSites.length} 个。</span>
+              </div>
+              <div className="site-selection-controls">
+                {selectedPendingSites.length > 0 && <button type="button" className="button button-primary" onClick={() => void runCheckin({ targets: selectedPendingSites, scope: 'selected' })} disabled={actionBusy}><Play size={14} /> 签到选中待办</button>}
+                {selectedRetryableSites.length > 0 && <button type="button" className="button button-outline" onClick={() => void runCheckin({ targets: selectedRetryableSites, scope: 'selected' })} disabled={actionBusy}><RotateCcw size={14} /> 重试选中失败</button>}
+                {selectedEnabledSites.length > 0 && <button type="button" className="button button-outline" onClick={() => setDialog({ type: 'bulk-toggle', enabled: false, siteIds: selectedEnabledSites.map((site) => site.id) })} disabled={actionBusy}><Power size={14} /> 停用 {selectedEnabledSites.length} 个</button>}
+                {selectedDisabledSites.length > 0 && <button type="button" className="button button-outline" onClick={() => setDialog({ type: 'bulk-toggle', enabled: true, siteIds: selectedDisabledSites.map((site) => site.id) })} disabled={actionBusy}><Power size={14} /> 启用 {selectedDisabledSites.length} 个</button>}
+                <button type="button" className="text-action site-selection-clear" onClick={() => setSelectedSiteIds([])} disabled={actionBusy}>清除选中</button>
+              </div>
+            </section>
+          )}
 
           {hasScopedView && visibleSites.length > 0 && (
             <div className="site-scope-actions" role="group" aria-label="当前列表批量操作">
@@ -915,6 +1014,10 @@ function App() {
                   onCredentials={(selected) => setDialog({ type: 'credentials', site: selected })}
                   onDelete={(selected) => setDialog({ type: 'delete', site: selected })}
                   onToggleEnabled={(selected) => void updateSite(selected, { enabled: !selected.enabled })}
+                  selected={selectedIds.has(site.id)}
+                  onToggleSelection={(selected) => setSelectedSiteIds((current) => current.includes(selected.id)
+                    ? current.filter((id) => id !== selected.id)
+                    : [...current, selected.id])}
                 />
               ))}
             </div>
@@ -1196,6 +1299,21 @@ function App() {
           error={appError}
           onClose={() => setDialog(null)}
           onConfirm={() => void deleteSite(dialog.site)}
+        />
+      )}
+      {dialog?.type === 'bulk-toggle' && (
+        <ConfirmModal
+          title={`${dialog.enabled ? '启用' : '停用'} ${dialog.siteIds.length} 个网站？`}
+          message={dialog.enabled
+            ? `将启用所选 ${dialog.siteIds.length} 个网站。此操作不会自动开始签到。`
+            : `将停用所选 ${dialog.siteIds.length} 个网站。签到站点之后不会参与自动签到；正在运行的签到不会被中断。凭据和历史记录会保留。`}
+          busy={busyAction === 'bulk-site-toggle'}
+          error={appError}
+          confirmLabel={busyAction === 'bulk-site-toggle' ? '正在更新…' : dialog.enabled ? '确认启用' : '确认停用'}
+          confirmTone="primary"
+          icon="power"
+          onClose={() => setDialog(null)}
+          onConfirm={() => void bulkToggleSites(dialog.siteIds, dialog.enabled)}
         />
       )}
     </div>

@@ -14,6 +14,7 @@ import {
   LoaderCircle,
   Pencil,
   Play,
+  Power,
   RefreshCw,
   Trash2,
   Wallet,
@@ -136,6 +137,7 @@ export function SiteCard({
   busy,
   running,
   queued = false,
+  selected = false,
   refreshingBalance,
   onCheckin,
   onRefreshBalance,
@@ -143,11 +145,13 @@ export function SiteCard({
   onCredentials,
   onDelete,
   onToggleEnabled,
+  onToggleSelection,
 }: {
   site: Site
   busy: boolean
   running: boolean
   queued?: boolean
+  selected?: boolean
   refreshingBalance: boolean
   onCheckin: (site: Site) => void
   onRefreshBalance: (site: Site) => void
@@ -155,6 +159,7 @@ export function SiteCard({
   onCredentials: (site: Site) => void
   onDelete: (site: Site) => void
   onToggleEnabled: (site: Site) => void
+  onToggleSelection?: (site: Site) => void
 }) {
   const Icon = site.credentialKind === 'cookie' ? Cookie : KeyRound
   const adapterLabel = siteProtocolLabel(site)
@@ -184,7 +189,7 @@ export function SiteCard({
             : { label: '最近查询失败', tone: 'danger' }
 
   return (
-    <article className={'site-card ' + cardStateClass} data-mode={site.mode} aria-label={site.name}>
+    <article className={'site-card ' + cardStateClass + (selected ? ' site-card--selected' : '')} data-mode={site.mode} aria-label={site.name}>
       <div className="site-card-top">
         <div className="site-identity">
           <span className="site-mark" aria-hidden="true">{site.name.trim().slice(0, 1).toUpperCase() || <Globe2 size={21} />}</span>
@@ -197,6 +202,11 @@ export function SiteCard({
             </div>
           </div>
         </div>
+        {onToggleSelection && (
+          <label className="site-card-select">
+            <input type="checkbox" checked={selected} aria-label={`选择${site.name}`} onChange={() => onToggleSelection(site)} disabled={busy} />
+          </label>
+        )}
         <button
           type="button"
           className={`switch ${site.enabled ? 'switch-on' : ''}`}
@@ -707,6 +717,9 @@ export function ConfirmModal({
   message,
   busy,
   error,
+  confirmLabel = '删除网站',
+  confirmTone = 'danger',
+  icon = 'delete',
   onClose,
   onConfirm,
 }: {
@@ -714,21 +727,25 @@ export function ConfirmModal({
   message: string
   busy: boolean
   error?: string
+  confirmLabel?: string
+  confirmTone?: 'danger' | 'primary'
+  icon?: 'delete' | 'power'
   onClose: () => void
   onConfirm: () => void
 }) {
+  const Icon = icon === 'power' ? Power : Trash2
   return (
     <Modal open title={title} onClose={onClose} className="confirm-modal">
       <div className="confirm-content">
-        <span className="confirm-icon"><Trash2 size={19} /></span>
+        <span className={`confirm-icon ${icon === 'power' ? 'confirm-icon-neutral' : ''}`}><Icon size={19} /></span>
         <h2>{title}</h2>
         <p>{message}</p>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="modal-actions">
           <button type="button" className="button button-quiet" onClick={onClose} disabled={busy}>取消</button>
-          <button type="button" className="button button-danger" onClick={onConfirm} disabled={busy}>
+          <button type="button" className={`button ${confirmTone === 'primary' ? 'button-primary' : 'button-danger'}`} onClick={onConfirm} disabled={busy}>
             {busy && <LoaderCircle size={15} className="spin" />}
-            删除网站
+            {confirmLabel}
           </button>
         </div>
       </div>

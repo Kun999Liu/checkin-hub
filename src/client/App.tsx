@@ -1047,7 +1047,7 @@ function App() {
   }
 
   function renderHistory() {
-    return <HistoryPanel key={dashboard!.ownerId} runs={runs} onOverview={() => setSection('overview')} />
+    return <HistoryPanel key={dashboard!.ownerId} runs={runs} sites={sites} hasMoreRuns={dashboard!.runHistory.hasMore} onOverview={() => setSection('overview')} />
   }
 
   function renderAutomation() {

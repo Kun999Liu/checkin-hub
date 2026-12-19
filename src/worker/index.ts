@@ -5,7 +5,7 @@ import { readCheckinConfig, resolveSite, SiteValidationError, supportsPassword }
 import { checkinConfigSchema } from '../shared/checkin';
 import { defaultSites } from '../shared/default-sites';
 import { getTokenExpiry } from '../shared/token';
-import { getDashboard, getSettings, getSite } from './store';
+import { getDashboard, getRunHistoryPage, getSettings, getSite } from './store';
 import { runCheckins, runScheduled } from './runner';
 import { refreshBalances } from './balances';
 import { inspectUpstreamModels, ModelInspectionError } from './models';
@@ -176,6 +176,13 @@ app.put('/api/account/password', async (context) => {
 });
 
 app.get('/api/dashboard', async (context) => context.json(await getDashboard(context.env, context.get('user').id)));
+
+app.get('/api/runs', async (context) => {
+  const query = z.object({ beforeRunId: z.string().trim().min(1).max(100).optional(), limit: z.coerce.number().int().min(1).max(100).default(100) }).strict().parse(context.req.query());
+  const page = await getRunHistoryPage(context.env, context.get('user').id, query.limit, query.beforeRunId);
+  if (!page) return context.json({ error: '签到记录游标无效，请刷新记录后重试' }, 404);
+  return context.json(page);
+});
 
 app.post('/api/sites', async (context) => {
   const body = siteSchema.parse(await context.req.json());

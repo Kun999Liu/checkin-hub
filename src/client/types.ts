@@ -60,7 +60,13 @@ export interface Dashboard {
   ownerId: string
   sites: Site[]
   runs: Run[]
+  runHistory: { hasMore: boolean }
   settings: Settings
+}
+
+export interface RunHistoryPage {
+  runs: Run[]
+  hasMore: boolean
 }
 
 export interface Session {

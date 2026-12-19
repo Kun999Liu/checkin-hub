@@ -246,6 +246,7 @@ test('batch results resolve lock collisions from dashboard status and remain ret
 test('history groups records by Shanghai calendar day and exposes filtering controls', () => {
   const markup = renderToStaticMarkup(createElement(HistoryPanel, {
     runs: [{ id: 'history-1', siteId: site.id, siteName: site.name, status: 'success', message: '签到成功', trigger: 'scheduled', startedAt: '2026-12-15T16:30:00.000Z', finishedAt: '2026-12-15T16:30:01.000Z', day: '2026-12-16' }],
+    sites: [site], hasMoreRuns: false,
     onOverview() {},
   }));
   assert.match(markup, /2026年12月16日/);
@@ -254,6 +255,17 @@ test('history groups records by Shanghai calendar day and exposes filtering cont
   assert.match(markup, /需更新凭据/);
   assert.match(markup, /需人工处理/);
   assert.match(markup, /触发方式/);
-  assert.match(markup, /最近 100 条运行记录/);
+  assert.match(markup, /已加载全部记录/);
   assert.match(markup, /00:30/);
+});
+
+test('history offers cursor-based loading when older records are available', () => {
+  const markup = renderToStaticMarkup(createElement(HistoryPanel, {
+    runs: [{ id: 'history-2', siteId: site.id, siteName: site.name, status: 'failed', message: '连接失败', trigger: 'manual', startedAt: '2026-12-17T01:30:00.000Z', finishedAt: '2026-12-17T01:30:01.000Z', day: '2026-12-17' }],
+    sites: [site], hasMoreRuns: true,
+    onOverview() {},
+  }));
+  assert.match(markup, /还有更早记录/);
+  assert.match(markup, /加载更早记录/);
+  assert.match(markup, /最多加载 100 条/);
 });

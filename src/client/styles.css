@@ -747,6 +747,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .history-toolbar select:focus, .history-toolbar input:focus { border-color: #9fcac1; outline: 3px solid rgba(8, 126, 118, .1); }
 .history-filter-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 2px 13px; color: #89999b; font-size: 10px; }
 .history-filter-summary .text-action { min-height: 36px; padding: 0 6px; }
+.history-load-more { display: flex; flex-direction: column; align-items: center; gap: 7px; margin: 22px 0 8px; }
+.history-load-more .button { min-width: 190px; min-height: 42px; }
+.history-load-more > span { color: #899793; font-size: 10px; text-align: center; }
+.history-load-error { margin: 14px 0 0; color: #a84a45; font-size: 11px; text-align: center; }
 .history-day { margin: 0 0 19px; }
 .history-day-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 0 2px 8px; }
 .history-day-heading h2 { margin: 0; color: #35585e; font-size: 13px; font-weight: 650; }

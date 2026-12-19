@@ -4,7 +4,7 @@ import { after, before, mock, test } from 'node:test';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { encryptCredential } from '../src/worker/security.ts';
 import { runCheckins, runScheduled, runSite } from '../src/worker/runner.ts';
-import { getDashboard, getSettings, getSite } from '../src/worker/store.ts';
+import { getDashboard, getRunHistoryPage, getSettings, getSite } from '../src/worker/store.ts';
 import { localDay } from '../src/worker/sites.ts';
 import type { Env } from '../src/worker/types.ts';
 
@@ -110,6 +110,10 @@ test('site lookup, dashboard histories, execution locks and automatic settings r
   assert.equal(aliceDashboard.settings.dailyHour, 7);
   assert.equal(bobDashboard.settings.dailyHour, 15);
   assert.equal(bobDashboard.settings.autoEnabled, false);
+  assert.deepEqual(await getRunHistoryPage(env, 'alice', 100, 'bob-history'), null);
+  const aliceHistoryPage = await getRunHistoryPage(env, 'alice', 100, 'alice-history');
+  assert.deepEqual(aliceHistoryPage?.runs, []);
+  assert.equal(aliceHistoryPage?.hasMore, false);
   assert.ok(!JSON.stringify(aliceDashboard).includes('bob'));
   assert.ok(!JSON.stringify(bobDashboard).includes('alice'));
   assert.ok(!JSON.stringify(ownerDashboard).includes('alice'));

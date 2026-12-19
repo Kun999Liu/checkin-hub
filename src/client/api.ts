@@ -1,4 +1,4 @@
-import type { Balance, CheckinResponse, Dashboard, ManagedUser, Session, Settings, Site, SiteInput } from './types'
+import type { Balance, CheckinResponse, Dashboard, ManagedUser, RunHistoryPage, Session, Settings, Site, SiteInput } from './types'
 
 export class ApiError extends Error {
   status: number
@@ -59,6 +59,11 @@ export const api = {
     ...(expectedUserId ? { headers: { 'X-Checkin-User': expectedUserId } } : {}),
   }),
   getDashboard: () => request<Dashboard>('/api/dashboard'),
+  getRunHistoryPage: (beforeRunId?: string, limit = 100) => {
+    const query = new URLSearchParams({ limit: String(limit) })
+    if (beforeRunId) query.set('beforeRunId', beforeRunId)
+    return request<RunHistoryPage>(`/api/runs?${query.toString()}`)
+  },
   createSite: (input: SiteInput) => request<{ id: string }>('/api/sites', {
     method: 'POST',
     body: JSON.stringify(input),

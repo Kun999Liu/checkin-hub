@@ -45,6 +45,7 @@ function request(path: string, method = 'GET', body?: unknown, session = cookie,
 
 test('unauthenticated access is rejected and mutations require same origin', async () => {
   assert.equal((await request('/api/dashboard')).status, 401);
+  assert.equal((await request('/api/runs', 'GET', undefined, '')).status, 401);
   assert.equal((await request('/api/session', 'POST', { password }, '', 'https://evil.example')).status, 403);
   assert.equal((await request('/api/session', 'POST', { password: 'wrong' })).status, 401);
   const login = await request('/api/session', 'POST', { password });
@@ -74,6 +75,38 @@ test('initial dashboard contains nine default sites and no credential material',
   assert.equal(dashboard.settings.autoEnabled, false);
   assert.equal(dashboard.settings.timeZone, 'Asia/Shanghai');
   assert.ok(dashboard.sites.every((site: any) => site.status === 'idle' && !site.credentialConfigured && !('credential' in site)));
+});
+
+test('dashboard history cursor loads older runs without gaps or cross-page duplicates', async () => {
+  const database = await runtime.getD1Database('DB');
+  const testRuns = Array.from({ length: 205 }, (_, index) => ({
+    id: `history-page-${String(index).padStart(3, '0')}`,
+    startedAt: new Date(Date.UTC(2040, 0, 1, 0, 0, index)).toISOString(),
+  }));
+  try {
+    for (let index = 0; index < testRuns.length; index += 50) {
+      await database.batch(testRuns.slice(index, index + 50).map((run) => database.prepare('INSERT INTO runs(id, owner_id, site_id, site_name, trigger, status, message, started_at, day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(run.id, 'owner', 'xingchi', '历史分页测试', 'manual', 'success', '签到成功', run.startedAt, '2040-01-01')));
+    }
+    const dashboard: any = await (await request('/api/dashboard')).json();
+    assert.equal(dashboard.runs.length, 100);
+    assert.equal(dashboard.runHistory.hasMore, true);
+    const firstOlder: any = await (await request(`/api/runs?beforeRunId=${encodeURIComponent(dashboard.runs.at(-1).id)}`)).json();
+    assert.equal(firstOlder.runs.length, 100);
+    assert.equal(firstOlder.hasMore, true);
+    assert.equal(firstOlder.runs[0].id, testRuns[104].id);
+    assert.equal(firstOlder.runs.at(-1).id, testRuns[5].id);
+    const secondOlder: any = await (await request(`/api/runs?beforeRunId=${encodeURIComponent(firstOlder.runs.at(-1).id)}`)).json();
+    assert.equal(secondOlder.runs.length, 5);
+    assert.equal(secondOlder.hasMore, false);
+    assert.equal(secondOlder.runs[0].id, testRuns[4].id);
+    assert.equal(secondOlder.runs.at(-1).id, testRuns[0].id);
+    assert.equal(new Set([...dashboard.runs, ...firstOlder.runs, ...secondOlder.runs].map((run: any) => run.id)).size, 205);
+    assert.equal((await request('/api/runs?limit=101')).status, 400);
+    assert.equal((await request('/api/runs?beforeRunId=missing-history-cursor')).status, 404);
+  } finally {
+    await database.prepare("DELETE FROM runs WHERE id LIKE 'history-page-%'").run();
+  }
 });
 
 test('credentials are encrypted at rest and never returned by dashboard', async () => {

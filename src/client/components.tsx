@@ -769,6 +769,7 @@ export function RunRow({ run }: { run: Run }) {
       <div className="run-row-main">
         <div className="run-row-title"><strong>{run.siteName}</strong><StatusPill status={run.status} /></div>
         <p>{run.message}</p>
+        {run.balanceBefore && <CheckinBeforeBalance balance={run.balanceBefore} label="签到前余额" />}
         <span className="run-row-meta">{when} <span aria-hidden="true">·</span> {run.trigger === 'scheduled' ? '自动任务' : '手动运行'}</span>
       </div>
     </div>

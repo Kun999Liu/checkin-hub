@@ -48,6 +48,7 @@ export interface Run {
   startedAt: string
   finishedAt: string | null
   day: string
+  balanceBefore?: Balance | null
 }
 
 export interface Settings {

@@ -157,6 +157,14 @@ test('check-in snapshots the preceding balance and keeps it on the site card dat
     message: '签到前余额',
     checkedAt,
   });
+  assert.deepEqual(dashboard.runs.find((item) => item.siteId === site.id)?.balanceBefore, {
+    siteId: site.id,
+    value: 35,
+    currency: 'USD',
+    status: 'success',
+    message: '签到前余额',
+    checkedAt,
+  });
 });
 
 test('clearing credentials or changing the target while a balance request runs prevents stale results and token restoration', async () => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { CheckinBeforeBalance, ConfirmModal, CredentialsModal, SiteCard } from '../src/client/components.tsx';
+import { CheckinBeforeBalance, ConfirmModal, CredentialsModal, RunRow, SiteCard } from '../src/client/components.tsx';
 import { buildHistoryCsv } from '../src/client/history-export.ts';
 import { getBalanceDelta, intersectSitesById, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin } from '../src/client/site-state.ts';
 import { HistoryPanel } from '../src/client/HistoryPanel.tsx';
@@ -87,6 +87,17 @@ test('site card explains current balance change without calling it a reward', ()
   assert.equal(getBalanceDelta({ ...before, value: 40, checkedAt: '2026-12-17T00:59:59.000Z' }, before), null);
   assert.equal(getBalanceDelta({ ...before, value: 40, currency: 'quota' }, before), null);
   assert.equal(getBalanceDelta({ ...before, value: 40, checkedAt: '2026-12-17T01:00:01.000Z' }, before), 5);
+});
+
+test('historical run rows display the stored pre-check-in balance', () => {
+  const markup = renderToStaticMarkup(createElement(RunRow, {
+    run: {
+      id: 'history-balance', siteId: site.id, siteName: site.name, status: 'success', message: '签到成功',
+      trigger: 'manual', startedAt: '2026-12-17T01:30:00.000Z', finishedAt: '2026-12-17T01:30:01.000Z', day: '2026-12-17',
+      balanceBefore: { siteId: site.id, status: 'success', message: '签到前余额', value: 35, currency: 'USD', checkedAt: '2026-12-17T01:00:00.000Z' },
+    },
+  }));
+  assert.match(markup, /签到前余额 \$35\.00/);
 });
 
 test('configured sites expose a clear safe link to open the provider directly', () => {
@@ -297,9 +308,11 @@ test('history CSV exports Beijing timestamps and neutralizes spreadsheet formula
     id: 'history-csv', siteId: site.id, siteName: '\t=HYPERLINK("https://example.com")',
     status: 'failed', message: '请求失败, "请重试"\n稍后再试', trigger: 'manual',
     startedAt: '2026-12-17T01:30:00.000Z', finishedAt: '2026-12-17T01:30:01.000Z', day: '2026-12-17',
+    balanceBefore: { siteId: site.id, status: 'success', message: '签到前余额', value: 35, currency: 'USD', checkedAt: '2026-12-17T01:00:00.000Z' },
   }]);
-  assert.match(csv, /"网站","运行时间（北京时间）","运行结果","触发方式","结果说明"/);
+  assert.match(csv, /"网站","运行时间（北京时间）","运行结果","触发方式","结果说明","签到前余额"/);
   assert.match(csv, /"'\t=HYPERLINK\(""https:\/\/example\.com""\)"/);
   assert.match(csv, /"2026-12-17 09:30:00"/);
   assert.match(csv, /"请求失败, ""请重试""\n稍后再试"/);
+  assert.match(csv, /"\$35\.00"/);
 });

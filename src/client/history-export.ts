@@ -1,4 +1,5 @@
 import type { Run } from './types'
+import { formatBalanceValue } from './components'
 
 const statusLabels: Record<string, string> = {
   success: '签到成功',
@@ -31,13 +32,16 @@ function formatShanghaiDateTime(value: string) {
 
 export function buildHistoryCsv(runs: Run[]) {
   const rows = [
-    ['网站', '运行时间（北京时间）', '运行结果', '触发方式', '结果说明'],
+    ['网站', '运行时间（北京时间）', '运行结果', '触发方式', '结果说明', '签到前余额'],
     ...runs.map((run) => [
       run.siteName,
       formatShanghaiDateTime(run.startedAt),
       statusLabels[run.status] ?? run.status,
       run.trigger === 'scheduled' ? '自动任务' : '手动运行',
       run.message,
+      run.balanceBefore?.status === 'success' && typeof run.balanceBefore.value === 'number' && run.balanceBefore.currency
+        ? formatBalanceValue(run.balanceBefore.value, run.balanceBefore.currency)
+        : run.balanceBefore?.message ?? '',
     ]),
   ]
   return rows.map((row) => row.map(csvCell).join(',')).join('\r\n')

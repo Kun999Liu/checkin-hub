@@ -21,6 +21,14 @@ function presentRuns(runs: RunRow[], running: Set<string>) {
     startedAt: run.started_at,
     finishedAt: run.finished_at,
     day: run.day,
+    balanceBefore: run.balance_before_checked_at ? {
+      siteId: run.site_id,
+      status: run.balance_before_value !== null && run.balance_before_currency ? 'success' : 'failed',
+      message: run.balance_before_value !== null && run.balance_before_currency ? '签到前余额' : '签到前余额未能获取',
+      value: run.balance_before_value ?? null,
+      currency: run.balance_before_currency ?? null,
+      checkedAt: run.balance_before_checked_at,
+    } : null,
   }));
 }
 

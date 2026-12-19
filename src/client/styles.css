@@ -316,6 +316,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .run-row-title strong { color: #24434b; font-size: 11px; font-weight: 650; }
 .run-row-title .status-pill { margin-left: auto; }
 .run-row-main > p { margin: 7px 0 6px; color: #60777d; font-size: 10px; line-height: 1.55; overflow-wrap: anywhere; }
+.run-row-main > .checkin-before-balance { margin: -2px 0 6px; color: #327564; font-size: 10px; font-weight: 600; }
 .run-row-meta { display: inline-flex; gap: 7px; color: #96a4a6; font-size: 9px; }
 
 .automation-page { display: grid; gap: 30px; }

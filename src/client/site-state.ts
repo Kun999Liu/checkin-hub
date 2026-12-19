@@ -1,14 +1,15 @@
 import { protocolSupportsPassword } from '../shared/checkin'
 import type { CheckinResult, Site } from './types'
 
-export function reconcileRunningBatchResults(results: CheckinResult[], sites: Site[]) {
+export function reconcileRunningBatchResults(results: CheckinResult[], sites: Site[], previousRunAt: Record<string, string | null>) {
   return results.map((result) => {
     if (result.status !== 'running') return result
     const site = sites.find((item) => item.id === result.siteId)
     if (!site) return { ...result, status: 'needs_action', message: '网站已不存在，请刷新网站列表。' }
-    if (site.status === 'running' || site.todayStatus === 'running') return result
+    if (site.status === 'running' || site.todayStatus === 'running') return { ...result, message: '正在执行签到。' }
+    if (site.lastRunAt === previousRunAt[site.id]) return { ...result, message: '等待本次签到进入执行队列。' }
     if (site.todayStatus) return { ...result, status: site.todayStatus, message: site.lastMessage ?? '运行结果已同步。' }
-    return { ...result, status: 'failed', message: '站点当前未运行，本次签到未执行，请重试。' }
+    return { ...result, status: 'failed', message: '本次签到未能正常完成，请查看签到记录后重试。' }
   })
 }
 

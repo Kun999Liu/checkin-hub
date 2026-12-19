@@ -47,7 +47,7 @@ import type { Balance, CheckinResult, Dashboard, Session, Site, SiteInput } from
 
 type Section = 'overview' | 'history' | 'automation' | 'users'
 type SiteFilter = 'all' | 'checkin' | 'account' | 'bookmark' | 'attention' | 'completed'
-type BatchRun = { siteIds: string[]; results: CheckinResult[] | null; balancesBefore: Record<string, Balance | null>; loadingBalanceBefore: boolean }
+type BatchRun = { siteIds: string[]; results: CheckinResult[] | null; balancesBefore: Record<string, Balance | null>; previousRunAt: Record<string, string | null>; loadingBalanceBefore: boolean }
 type DialogState =
   | { type: 'site'; site: Site | null }
   | { type: 'credentials'; site: Site }
@@ -291,7 +291,7 @@ function App() {
       }
       setDashboard(next)
       setBatchRun((current) => current?.results?.some((result) => result.status === 'running')
-        ? { ...current, results: reconcileRunningBatchResults(current.results, next.sites) }
+        ? { ...current, results: reconcileRunningBatchResults(current.results, next.sites, current.previousRunAt) }
         : current)
       setSyncFailed(false)
       if (!quiet) setAppError('')
@@ -414,6 +414,7 @@ function App() {
   const retryableSites = readySites.filter((site) => site.todayStatus === 'failed')
   const batchResults = batchRun?.results ?? []
   const settledBatchIds = new Set(batchResults.filter((result) => result.status !== 'running').map((result) => result.siteId))
+  const batchHasRunningResults = batchResults.some((result) => result.status === 'running')
   const completePercent = enabledCheckinCount ? Math.round(completedToday / enabledCheckinCount * 100) : 0
   const siteCounts: Record<SiteFilter, number> = {
     all: sites.length,
@@ -529,7 +530,13 @@ function App() {
     const generation = workspaceGeneration.current
     const balanceTargets = targets.filter((target) => target.balanceSupported && target.credentialConfigured)
     checkinRef.current = true
-    setBatchRun({ siteIds: targets.map((target) => target.id), results: null, balancesBefore: {}, loadingBalanceBefore: balanceTargets.length > 0 })
+    setBatchRun({
+      siteIds: targets.map((target) => target.id),
+      results: targets.map((target) => ({ siteId: target.id, status: 'running', message: '等待本次签到进入执行队列。' })),
+      balancesBefore: {},
+      previousRunAt: Object.fromEntries(targets.map((target) => [target.id, target.lastRunAt])),
+      loadingBalanceBefore: balanceTargets.length > 0,
+    })
     setBatchPanelOpen(true)
     setBusyAction(site ? `checkin:${site.id}` : 'checkin:all')
     setAppError('')
@@ -561,7 +568,15 @@ function App() {
       showNotice('已完成 ' + completed + ' 个站点' + (attention ? '，' + attention + ' 个需处理，可展开查看结果。' : '。'), attention ? 'attention' : 'success')
       await refreshDashboard(true)
     } catch (error) {
-      if (generation === workspaceGeneration.current) handleError(error)
+      if (generation === workspaceGeneration.current) {
+        setBatchRun((current) => current ? {
+          ...current,
+          results: current.results?.map((result) => result.status === 'running'
+            ? { ...result, status: 'needs_action', message: '签到请求未能确认完成，请查看签到记录核实后再重试。' }
+            : result) ?? null,
+        } : current)
+        handleError(error)
+      }
     } finally {
       if (generation === workspaceGeneration.current) {
         checkinRef.current = false
@@ -799,8 +814,8 @@ function App() {
         {batchRun && (
           <details className="batch-panel" open={batchPanelOpen} onToggle={(event) => setBatchPanelOpen(event.currentTarget.open)}>
             <summary className="batch-summary">
-              <span>{batchRun.results ? <CheckCheck size={17} /> : <LoaderCircle size={17} className={busyAction?.startsWith('checkin') ? 'spin' : ''} />}{batchRun.results ? '本次签到结果' : batchRun.loadingBalanceBefore ? '正在查询签到前余额' : busyAction?.startsWith('checkin') ? '签到进行中' : '运行结果待核实'}</span>
-              <span role="status">{batchRun.loadingBalanceBefore ? '读取余额中' : settledBatchIds.size + ' / ' + batchRun.siteIds.length + ' 已返回结果'}</span>
+              <span>{busyAction?.startsWith('checkin') ? <LoaderCircle size={17} className="spin" /> : batchRun.results && !batchHasRunningResults ? <CheckCheck size={17} /> : <LoaderCircle size={17} />}{batchRun.loadingBalanceBefore ? '正在查询签到前余额' : busyAction?.startsWith('checkin') ? '签到进行中' : batchHasRunningResults ? '仍有站点运行中' : batchRun.results ? '本次签到结果' : '运行结果待核实'}</span>
+              <span role="status">{batchRun.loadingBalanceBefore ? '读取余额中' : settledBatchIds.size + ' / ' + batchRun.siteIds.length + ' 个状态已更新'}</span>
               <ChevronRight size={16} className="batch-chevron" />
             </summary>
             <div className="batch-result-list">

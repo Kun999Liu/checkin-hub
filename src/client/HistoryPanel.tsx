@@ -53,6 +53,9 @@ export function HistoryPanel({ runs, onOverview }: { runs: Run[]; onOverview: ()
             <option value="all">全部结果</option>
             <option value="completed">已完成</option>
             <option value="attention">需处理</option>
+            <option value="failed">签到失败</option>
+            <option value="needs_auth">需更新凭据</option>
+            <option value="needs_action">需人工处理</option>
             <option value="running">运行中</option>
           </select>
         </label>

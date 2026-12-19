@@ -192,12 +192,18 @@ test('custom HTTP credentials keep token and cookie choices without a password o
 
 test('batch results resolve lock collisions from dashboard status and remain retryable', () => {
   const pending = { siteId: site.id, status: 'running', message: '此网站正在执行，请稍候' };
+  const previousRunAt = { [site.id]: '2026-12-16T00:00:00.000Z' };
   const completed = reconcileRunningBatchResults([pending], [
-    { ...site, mode: 'checkin', status: 'success', todayStatus: 'success', lastMessage: '签到成功' },
-  ]);
+    { ...site, mode: 'checkin', status: 'success', todayStatus: 'success', lastRunAt: '2026-12-17T00:00:00.000Z', lastMessage: '签到成功' },
+  ], previousRunAt);
   assert.deepEqual(completed, [{ siteId: site.id, status: 'success', message: '签到成功' }]);
-  assert.deepEqual(reconcileRunningBatchResults([pending], [{ ...site, status: 'running', todayStatus: 'running' }]), [pending]);
-  assert.equal(reconcileRunningBatchResults([pending], [{ ...site, status: 'idle', todayStatus: null }])[0].status, 'failed');
+  assert.deepEqual(reconcileRunningBatchResults([pending], [{ ...site, status: 'running', todayStatus: 'running' }], previousRunAt), [
+    { ...pending, message: '正在执行签到。' },
+  ]);
+  const previousFailure = reconcileRunningBatchResults([pending], [{ ...site, status: 'failed', todayStatus: 'failed', lastRunAt: previousRunAt[site.id], lastMessage: '上次凭据错误' }], previousRunAt);
+  assert.equal(previousFailure[0].status, 'running');
+  assert.match(previousFailure[0].message, /等待本次/);
+  assert.equal(reconcileRunningBatchResults([pending], [{ ...site, status: 'idle', todayStatus: null, lastRunAt: previousRunAt[site.id] }], previousRunAt)[0].status, 'running');
 });
 
 test('history groups records by Shanghai calendar day and exposes filtering controls', () => {
@@ -207,6 +213,9 @@ test('history groups records by Shanghai calendar day and exposes filtering cont
   }));
   assert.match(markup, /2026年12月16日/);
   assert.match(markup, /运行结果/);
+  assert.match(markup, /签到失败/);
+  assert.match(markup, /需更新凭据/);
+  assert.match(markup, /需人工处理/);
   assert.match(markup, /触发方式/);
   assert.match(markup, /最近 100 条运行记录/);
   assert.match(markup, /00:30/);

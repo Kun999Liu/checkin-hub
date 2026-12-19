@@ -46,6 +46,10 @@ test('check-in result keeps the balance captured before execution', () => {
   assert.match(markup, /更新于/);
   const unavailable = renderToStaticMarkup(createElement(CheckinBeforeBalance, { balance: null }));
   assert.match(unavailable, /签到前余额 未能获取/);
+  const verificationRequired = renderToStaticMarkup(createElement(CheckinBeforeBalance, {
+    balance: { siteId: site.id, status: 'needs_action', message: '站点要求完成验证码', value: null, currency: null, checkedAt: '2026-12-17T01:00:00.000Z' },
+  }));
+  assert.match(verificationRequired, /站点要求完成验证码/);
 });
 
 test('site card keeps the latest pre-check-in balance visible', () => {

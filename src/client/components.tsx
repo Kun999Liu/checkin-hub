@@ -54,7 +54,9 @@ export function formatBalanceValue(value: number, currency: 'USD' | 'quota') {
 export function CheckinBeforeBalance({ balance, label = '签到前余额', emptyLabel = '未能获取' }: { balance: Balance | null; label?: string; emptyLabel?: string }) {
   const detail = balance?.status === 'success' && typeof balance.value === 'number' && balance.currency
     ? formatBalanceValue(balance.value, balance.currency) + ' · 更新于 ' + formatDate(balance.checkedAt)
-    : emptyLabel + (balance?.checkedAt ? ' · 查询于 ' + formatDate(balance.checkedAt) : '')
+    : balance
+      ? (balance.message || emptyLabel) + (balance.checkedAt ? ' · 查询于 ' + formatDate(balance.checkedAt) : '')
+      : emptyLabel
   return <p className="checkin-before-balance">{label} {detail}</p>
 }
 

@@ -47,7 +47,7 @@ import type { Balance, CheckinResult, Dashboard, Session, Site, SiteInput } from
 
 type Section = 'overview' | 'history' | 'automation' | 'users'
 type SiteFilter = 'all' | 'checkin' | 'account' | 'bookmark' | 'attention' | 'completed'
-type BatchRun = { siteIds: string[]; results: CheckinResult[] | null; balancesBefore: Record<string, Balance | null>; previousRunAt: Record<string, string | null>; loadingBalanceBefore: boolean }
+type BatchRun = { siteIds: string[]; results: CheckinResult[] | null; balancesBefore: Record<string, Balance | null>; previousRunAt: Record<string, string | null>; loadingBalanceBefore: boolean; balanceBeforeError: string | null }
 type DialogState =
   | { type: 'site'; site: Site | null }
   | { type: 'credentials'; site: Site }
@@ -536,6 +536,7 @@ function App() {
       balancesBefore: {},
       previousRunAt: Object.fromEntries(targets.map((target) => [target.id, target.lastRunAt])),
       loadingBalanceBefore: balanceTargets.length > 0,
+      balanceBeforeError: null,
     })
     setBatchPanelOpen(true)
     setBusyAction(site ? `checkin:${site.id}` : 'checkin:all')
@@ -554,6 +555,7 @@ function App() {
         } catch (error) {
           if (generation !== workspaceGeneration.current) return
           if (isUnauthorized(error)) throw error
+          setBatchRun((current) => current ? { ...current, balanceBeforeError: '签到前余额暂时无法查询，本次签到仍会继续。' } : current)
         }
       }
       setBatchRun((current) => current ? { ...current, loadingBalanceBefore: false } : current)
@@ -828,7 +830,7 @@ function App() {
                     <div>
                       <strong>{site?.name ?? '网站已移除'}</strong>
                       <p>{result?.message ?? (batchRun.loadingBalanceBefore ? '签到开始前正在刷新可用余额' : busyAction?.startsWith('checkin') ? '正在等待本次请求返回结果' : '请查看运行记录核实状态')}</p>
-                      {site?.balanceSupported && <CheckinBeforeBalance balance={balanceBefore ?? null} emptyLabel={batchRun.loadingBalanceBefore ? '查询中' : '未能获取'} />}
+                      {site?.balanceSupported && <CheckinBeforeBalance balance={balanceBefore ?? null} emptyLabel={batchRun.loadingBalanceBefore ? '查询中' : batchRun.balanceBeforeError ?? '未能获取'} />}
                     </div>
                     <StatusPill status={result?.status ?? (busyAction?.startsWith('checkin') ? (site?.status === 'running' ? 'running' : '等待结果') : 'needs_action')} />
                     {site && result?.status === 'failed' && (

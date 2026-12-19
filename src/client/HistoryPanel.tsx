@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowRight, Clock3, Download, LoaderCircle, Search, X } from 'lucide-react'
+import { ArrowRight, Clock3, Download, Info, LoaderCircle, Search, X } from 'lucide-react'
 import { EmptyState, formatDateLong, RunRow } from './components'
 import { api } from './api'
 import { buildHistoryCsv } from './history-export'
@@ -49,6 +49,8 @@ export function HistoryPanel({ runs, sites, hasMoreRuns, onOverview }: { runs: R
     return [...days.entries()]
   }, [allRuns, siteId, status, trigger, date])
   const shownCount = groups.reduce((count, [, items]) => count + items.length, 0)
+  const balanceCapableSiteIds = new Set(sites.filter((site) => site.balanceSupported).map((site) => site.id))
+  const hasUnrecordedBalanceSnapshot = groups.some(([, items]) => items.some((run) => balanceCapableSiteIds.has(run.siteId) && !run.balanceBefore))
 
   function exportVisibleHistory() {
     const visibleRuns = groups.flatMap(([, items]) => items)
@@ -137,6 +139,7 @@ export function HistoryPanel({ runs, sites, hasMoreRuns, onOverview }: { runs: R
           {hasFilters && <button type="button" className="text-action" onClick={clearFilters}><X size={14} /> 清除筛选</button>}
         </div>
       </div>
+      {hasUnrecordedBalanceSnapshot && <p className="history-balance-note"><Info size={14} aria-hidden="true" />未保存的历史记录无法补算；后续运行会在支持余额查询的站点自动记录签到前快照。</p>}
       {groups.length ? groups.map(([day, items]) => (
         <section className="history-day" key={day}>
           <div className="history-day-heading"><h2>{formatDateLong(items[0].startedAt)}</h2><span>{items.length} 条</span></div>

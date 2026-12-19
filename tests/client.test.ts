@@ -289,7 +289,15 @@ test('history groups records by Shanghai calendar day and exposes filtering cont
   assert.match(markup, /需人工处理/);
   assert.match(markup, /触发方式/);
   assert.match(markup, /已加载全部记录/);
+  assert.match(markup, /未保存的历史记录无法补算/);
   assert.match(markup, /00:30/);
+
+  const unsupportedMarkup = renderToStaticMarkup(createElement(HistoryPanel, {
+    runs: [{ id: 'history-unsupported', siteId: site.id, siteName: site.name, status: 'success', message: '签到成功', trigger: 'scheduled', startedAt: '2026-12-15T16:30:00.000Z', finishedAt: '2026-12-15T16:30:01.000Z', day: '2026-12-16' }],
+    sites: [{ ...site, balanceSupported: false }], hasMoreRuns: false,
+    onOverview() {},
+  }));
+  assert.doesNotMatch(unsupportedMarkup, /未保存的历史记录无法补算/);
 });
 
 test('history offers cursor-based loading when older records are available', () => {

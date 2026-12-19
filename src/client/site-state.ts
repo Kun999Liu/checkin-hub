@@ -1,6 +1,14 @@
 import { hasLoginChallenge, protocolSupportsPassword } from '../shared/checkin'
 import type { Balance, CheckinResult, Site } from './types'
 
+export const BALANCE_STALE_AFTER_MS = 24 * 60 * 60 * 1000
+
+export function isBalanceStale(balance: Balance | null, now = Date.now()) {
+  if (balance?.status !== 'success') return false
+  const checkedAt = Date.parse(balance.checkedAt)
+  return !Number.isFinite(checkedAt) || now - checkedAt > BALANCE_STALE_AFTER_MS
+}
+
 export function intersectSitesById(orderedSites: Site[], eligibleSites: Site[]) {
   const eligibleIds = new Set(eligibleSites.map((site) => site.id))
   return orderedSites.filter((site) => eligibleIds.has(site.id))
@@ -76,5 +84,6 @@ export function needsSiteAttention(site: Site, now = Date.now()) {
     || requiresInteractiveVerification(site)
     || (site.credentialKind !== 'password' && Boolean(site.credentialExpiresAt && Date.parse(site.credentialExpiresAt) <= now && !site.hasRefreshToken))
     || Boolean(site.balance && site.balance.status !== 'success')
+    || (site.balanceSupported && site.credentialConfigured && isBalanceStale(site.balance, now))
     || (['checkin', 'login'].includes(site.mode) && ['failed', 'needs_auth', 'needs_action'].includes(site.todayStatus ?? ''))
 }

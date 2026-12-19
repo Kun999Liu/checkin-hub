@@ -24,7 +24,7 @@ import type { FormEvent, MouseEvent, ReactNode } from 'react'
 import { checkinConfigSchema, hasLoginChallenge, loginChallenges, validatePublicSiteUrl } from '../shared/checkin'
 import type { CheckinConfig, CheckinProtocol } from '../shared/checkin'
 import type { Balance, Run, Site, SiteInput, SiteMode } from './types'
-import { getBalanceDelta, needsSiteAttention, requiresInteractiveVerification, supportsPasswordLogin, usuallyRequiresVerification } from './site-state'
+import { getBalanceDelta, isBalanceStale, needsSiteAttention, requiresInteractiveVerification, supportsPasswordLogin, usuallyRequiresVerification } from './site-state'
 
 const protocolLabels: Record<CheckinProtocol, string> = {
   sub2api: 'Sub2API',
@@ -183,6 +183,7 @@ export function SiteCard({
   const isDone = currentStatus === 'success' || currentStatus === 'already'
   const balance = site.balance
   const hasBalance = balance?.status === 'success' && typeof balance.value === 'number' && Number.isFinite(balance.value) && balance.currency
+  const balanceIsStale = hasBalance && isBalanceStale(balance)
   const checkinBalanceDelta = getBalanceDelta(balance, site.lastCheckinBalance)
   const expiresAt = site.credentialExpiresAt ? Date.parse(site.credentialExpiresAt) : null
   const credentialExpired = expiresAt !== null && expiresAt <= Date.now()
@@ -194,7 +195,9 @@ export function SiteCard({
     : !balance
       ? { label: '尚未查询', tone: 'neutral' }
       : hasBalance
-        ? { label: '最近查询成功', tone: 'success' }
+        ? balanceIsStale
+          ? { label: '需刷新余额', tone: 'warning' }
+          : { label: '余额已更新', tone: 'success' }
         : balance.status === 'needs_auth'
           ? { label: '需要更新凭据', tone: 'warning' }
           : balance.status === 'needs_action'
@@ -262,7 +265,7 @@ export function SiteCard({
         <div className="site-card-balance">
           <div className="site-balance-heading">
             <span>{balanceTitle}</span>
-            <span className={'balance-state balance-state-' + balanceState.tone}>{balanceState.label}</span>
+            <span className={'balance-state balance-state-' + balanceState.tone} title={balanceIsStale ? '余额超过 24 小时未刷新' : undefined}>{balanceState.label}</span>
             {site.mode !== 'account' && (
               <button type="button" className="icon-button balance-refresh" onClick={() => onRefreshBalance(site)} disabled={busy || isRunning || !site.enabled || !site.credentialConfigured || needsInteractiveVerification} aria-label={`刷新${site.name}余额`} title={needsInteractiveVerification ? '请改用令牌或重新验证' : !site.credentialConfigured ? '请先配置凭据' : '刷新余额'}>
                 <RefreshCw size={16} className={refreshingBalance ? 'spin' : undefined} />

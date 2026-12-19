@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CheckinBeforeBalance, ConfirmModal, CredentialsModal, RunRow, SiteCard } from '../src/client/components.tsx';
 import { buildHistoryCsv } from '../src/client/history-export.ts';
-import { canRefreshBalance, getBalanceDelta, intersectSitesById, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin } from '../src/client/site-state.ts';
+import { BALANCE_STALE_AFTER_MS, canRefreshBalance, getBalanceDelta, intersectSitesById, isBalanceStale, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin } from '../src/client/site-state.ts';
 import { loginChallenges } from '../src/shared/checkin.ts';
 import { HistoryPanel } from '../src/client/HistoryPanel.tsx';
 import type { Site } from '../src/client/types.ts';
@@ -52,6 +52,27 @@ test('check-in result keeps the balance captured before execution', () => {
     balance: { siteId: site.id, status: 'needs_action', message: '站点要求完成验证码', value: null, currency: null, checkedAt: '2026-12-17T01:00:00.000Z' },
   }));
   assert.match(verificationRequired, /站点要求完成验证码/);
+});
+
+test('stale successful balances stay visible, show a refresh cue, and enter attention filtering', () => {
+  const now = Date.parse('2026-12-19T12:00:00.000Z');
+  const fresh = { ...site, balance: { siteId: site.id, status: 'success' as const, message: '余额已更新', value: 50, currency: 'USD' as const, checkedAt: new Date(now - BALANCE_STALE_AFTER_MS).toISOString() } };
+  const stale = { ...fresh, balance: { ...fresh.balance, checkedAt: new Date(now - BALANCE_STALE_AFTER_MS - 1).toISOString() } };
+  assert.equal(isBalanceStale(fresh.balance, now), false);
+  assert.equal(isBalanceStale(stale.balance, now), true);
+  assert.equal(isBalanceStale({ ...fresh.balance, checkedAt: 'not-a-date' }, now), true);
+  assert.equal(needsSiteAttention(fresh, now), false);
+  assert.equal(needsSiteAttention(stale, now), true);
+  assert.equal(needsSiteAttention({ ...stale, enabled: false }, now), false);
+
+  const staleForRendering = { ...fresh, balance: { ...fresh.balance, checkedAt: new Date(Date.now() - BALANCE_STALE_AFTER_MS - 1).toISOString() } };
+  const markup = renderToStaticMarkup(createElement(SiteCard, {
+    site: staleForRendering, busy: false, running: false, refreshingBalance: false,
+    onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
+  }));
+  assert.match(markup, /需刷新余额/);
+  assert.match(markup, /余额超过 24 小时未刷新/);
+  assert.match(markup, /\$50\.00/);
 });
 
 test('pre-check-in balances show quota units and explain failed lookups once', () => {

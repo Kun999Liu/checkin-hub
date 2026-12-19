@@ -24,7 +24,7 @@ import type { FormEvent, MouseEvent, ReactNode } from 'react'
 import { checkinConfigSchema, validatePublicSiteUrl } from '../shared/checkin'
 import type { CheckinConfig, CheckinProtocol } from '../shared/checkin'
 import type { Balance, Run, Site, SiteInput, SiteMode } from './types'
-import { needsSiteAttention, requiresInteractiveVerification, supportsPasswordLogin } from './site-state'
+import { getBalanceDelta, needsSiteAttention, requiresInteractiveVerification, supportsPasswordLogin } from './site-state'
 
 const protocolLabels: Record<CheckinProtocol, string> = {
   sub2api: 'Sub2API',
@@ -171,6 +171,7 @@ export function SiteCard({
   const isDone = currentStatus === 'success' || currentStatus === 'already'
   const balance = site.balance
   const hasBalance = balance?.status === 'success' && typeof balance.value === 'number' && Number.isFinite(balance.value) && balance.currency
+  const checkinBalanceDelta = getBalanceDelta(balance, site.lastCheckinBalance)
   const expiresAt = site.credentialExpiresAt ? Date.parse(site.credentialExpiresAt) : null
   const credentialExpired = expiresAt !== null && expiresAt <= Date.now()
   const cardStateClass = !site.enabled ? 'site-card--disabled' : attention ? 'site-card--attention' : queued ? 'site-card--queued' : isDone ? 'site-card--done' : ''
@@ -270,6 +271,11 @@ export function SiteCard({
           {balanceIsQuota && <span className="balance-unit-note">单位按站点原始额度显示</span>}
           {balance && !hasBalance && !refreshingBalance && <span className="balance-checked">查询于 {formatDate(balance.checkedAt)}</span>}
           {site.mode !== 'account' && site.lastRunAt && <CheckinBeforeBalance balance={site.lastCheckinBalance} label="最近签到前余额" emptyLabel="尚未记录" />}
+          {site.mode !== 'account' && checkinBalanceDelta !== null && hasBalance && (
+            <p className={`checkin-balance-delta ${checkinBalanceDelta > 0 ? 'checkin-balance-delta-positive' : checkinBalanceDelta < 0 ? 'checkin-balance-delta-negative' : ''}`} title="这是当前余额与最近签到前快照的净变化，可能包含签到后的使用或调整。">
+              较最近签到前 {checkinBalanceDelta > 0 ? '+' : ''}{formatBalanceValue(checkinBalanceDelta, balance.currency!)}{balanceIsQuota ? ' 额度' : ''}
+            </p>
+          )}
         </div>
       )}
       {site.credentialConfigured && site.credentialKind !== 'password' && site.credentialExpiresAt && (

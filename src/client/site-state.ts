@@ -1,9 +1,20 @@
 import { protocolSupportsPassword } from '../shared/checkin'
-import type { CheckinResult, Site } from './types'
+import type { Balance, CheckinResult, Site } from './types'
 
 export function intersectSitesById(orderedSites: Site[], eligibleSites: Site[]) {
   const eligibleIds = new Set(eligibleSites.map((site) => site.id))
   return orderedSites.filter((site) => eligibleIds.has(site.id))
+}
+
+export function getBalanceDelta(current: Balance | null, before: Balance | null) {
+  if (current?.status !== 'success' || before?.status !== 'success'
+    || typeof current.value !== 'number' || !Number.isFinite(current.value)
+    || typeof before.value !== 'number' || !Number.isFinite(before.value)
+    || !current.currency || current.currency !== before.currency) return null
+  const currentAt = Date.parse(current.checkedAt)
+  const beforeAt = Date.parse(before.checkedAt)
+  if (!Number.isFinite(currentAt) || !Number.isFinite(beforeAt) || currentAt < beforeAt) return null
+  return current.value - before.value
 }
 
 export function reconcileRunningBatchResults(results: CheckinResult[], sites: Site[], previousRunAt: Record<string, string | null>) {

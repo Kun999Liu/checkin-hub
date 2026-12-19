@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CheckinBeforeBalance, ConfirmModal, CredentialsModal, SiteCard } from '../src/client/components.tsx';
 import { buildHistoryCsv } from '../src/client/history-export.ts';
-import { intersectSitesById, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin } from '../src/client/site-state.ts';
+import { getBalanceDelta, intersectSitesById, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin } from '../src/client/site-state.ts';
 import { HistoryPanel } from '../src/client/HistoryPanel.tsx';
 import type { Site } from '../src/client/types.ts';
 
@@ -66,6 +66,27 @@ test('site card keeps the latest pre-check-in balance visible', () => {
     onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
   }));
   assert.doesNotMatch(empty, /最近签到前余额/);
+});
+
+test('site card explains current balance change without calling it a reward', () => {
+  const markup = renderToStaticMarkup(createElement(SiteCard, {
+    site: {
+      ...site,
+      mode: 'checkin',
+      lastRunAt: '2026-12-17T01:00:00.000Z',
+      lastCheckinBalance: { siteId: site.id, status: 'success', message: 'captured', value: 35, currency: 'USD', checkedAt: '2026-12-17T01:00:00.000Z' },
+      balance: { siteId: site.id, status: 'success', message: 'updated', value: 40, currency: 'USD', checkedAt: '2026-12-17T01:00:05.000Z' },
+    },
+    busy: false, running: false, refreshingBalance: false,
+    onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
+  }));
+  assert.match(markup, /较最近签到前 \+\$5\.00/);
+  assert.match(markup, /可能包含签到后的使用或调整/);
+
+  const before = { siteId: site.id, status: 'success' as const, message: '', value: 35, currency: 'USD' as const, checkedAt: '2026-12-17T01:00:00.000Z' };
+  assert.equal(getBalanceDelta({ ...before, value: 40, checkedAt: '2026-12-17T00:59:59.000Z' }, before), null);
+  assert.equal(getBalanceDelta({ ...before, value: 40, currency: 'quota' }, before), null);
+  assert.equal(getBalanceDelta({ ...before, value: 40, checkedAt: '2026-12-17T01:00:01.000Z' }, before), 5);
 });
 
 test('configured sites expose a clear safe link to open the provider directly', () => {
@@ -273,12 +294,12 @@ test('history offers cursor-based loading when older records are available', () 
 
 test('history CSV exports Beijing timestamps and neutralizes spreadsheet formulas', () => {
   const csv = buildHistoryCsv([{
-    id: 'history-csv', siteId: site.id, siteName: '=HYPERLINK("https://example.com")',
+    id: 'history-csv', siteId: site.id, siteName: '\t=HYPERLINK("https://example.com")',
     status: 'failed', message: '请求失败, "请重试"\n稍后再试', trigger: 'manual',
     startedAt: '2026-12-17T01:30:00.000Z', finishedAt: '2026-12-17T01:30:01.000Z', day: '2026-12-17',
   }]);
   assert.match(csv, /"网站","运行时间（北京时间）","运行结果","触发方式","结果说明"/);
-  assert.match(csv, /"'=HYPERLINK\(""https:\/\/example\.com""\)"/);
+  assert.match(csv, /"'\t=HYPERLINK\(""https:\/\/example\.com""\)"/);
   assert.match(csv, /"2026-12-17 09:30:00"/);
   assert.match(csv, /"请求失败, ""请重试""\n稍后再试"/);
 });

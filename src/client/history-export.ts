@@ -10,7 +10,7 @@ const statusLabels: Record<string, string> = {
 }
 
 function csvCell(value: string) {
-  const safeValue = /^[\t\r ]*[=+\-@]/.test(value) ? `'${value}` : value
+  const safeValue = /^[\s\uFEFF]*[=+\-@]/u.test(value) ? `'${value}` : value
   return `"${safeValue.replace(/"/g, '""')}"`
 }
 

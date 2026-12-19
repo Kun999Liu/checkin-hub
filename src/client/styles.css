@@ -745,8 +745,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .history-toolbar label { display: grid; gap: 5px; min-width: 0; color: #7b9092; font-size: 10px; }
 .history-toolbar select, .history-toolbar input { width: 100%; min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid #e2eae6; border-radius: 7px; color: #355a5e; background: #fbfdfc; font-size: 11px; }
 .history-toolbar select:focus, .history-toolbar input:focus { border-color: #9fcac1; outline: 3px solid rgba(8, 126, 118, .1); }
-.history-filter-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 2px 13px; color: #89999b; font-size: 10px; }
+.history-filter-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; margin: 0 2px 13px; color: #89999b; font-size: 10px; }
 .history-filter-summary .text-action { min-height: 36px; padding: 0 6px; }
+.history-summary-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 9px; margin-left: auto; }
 .history-load-more { display: flex; flex-direction: column; align-items: center; gap: 7px; margin: 22px 0 8px; }
 .history-load-more .button { min-width: 190px; min-height: 42px; }
 .history-load-more > span { color: #899793; font-size: 10px; text-align: center; }

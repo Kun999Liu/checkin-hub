@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CheckinBeforeBalance, ConfirmModal, CredentialsModal, SiteCard } from '../src/client/components.tsx';
+import { buildHistoryCsv } from '../src/client/history-export.ts';
 import { intersectSitesById, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin } from '../src/client/site-state.ts';
 import { HistoryPanel } from '../src/client/HistoryPanel.tsx';
 import type { Site } from '../src/client/types.ts';
@@ -268,4 +269,16 @@ test('history offers cursor-based loading when older records are available', () 
   assert.match(markup, /还有更早记录/);
   assert.match(markup, /加载更早记录/);
   assert.match(markup, /最多加载 100 条/);
+});
+
+test('history CSV exports Beijing timestamps and neutralizes spreadsheet formulas', () => {
+  const csv = buildHistoryCsv([{
+    id: 'history-csv', siteId: site.id, siteName: '=HYPERLINK("https://example.com")',
+    status: 'failed', message: '请求失败, "请重试"\n稍后再试', trigger: 'manual',
+    startedAt: '2026-12-17T01:30:00.000Z', finishedAt: '2026-12-17T01:30:01.000Z', day: '2026-12-17',
+  }]);
+  assert.match(csv, /"网站","运行时间（北京时间）","运行结果","触发方式","结果说明"/);
+  assert.match(csv, /"'=HYPERLINK\(""https:\/\/example\.com""\)"/);
+  assert.match(csv, /"2026-12-17 09:30:00"/);
+  assert.match(csv, /"请求失败, ""请重试""\n稍后再试"/);
 });

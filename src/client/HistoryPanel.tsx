@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowRight, Clock3, LoaderCircle, Search, X } from 'lucide-react'
+import { ArrowRight, Clock3, Download, LoaderCircle, Search, X } from 'lucide-react'
 import { EmptyState, formatDateLong, RunRow } from './components'
 import { api } from './api'
+import { buildHistoryCsv } from './history-export'
 import type { Run, Site } from './types'
 
 export function HistoryPanel({ runs, sites, hasMoreRuns, onOverview }: { runs: Run[]; sites: Site[]; hasMoreRuns: boolean; onOverview: () => void }) {
@@ -48,6 +49,21 @@ export function HistoryPanel({ runs, sites, hasMoreRuns, onOverview }: { runs: R
     return [...days.entries()]
   }, [allRuns, siteId, status, trigger, date])
   const shownCount = groups.reduce((count, [, items]) => count + items.length, 0)
+
+  function exportVisibleHistory() {
+    const visibleRuns = groups.flatMap(([, items]) => items)
+    if (!visibleRuns.length) return
+    const dateStamp = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+    const file = new Blob([`\uFEFF${buildHistoryCsv(visibleRuns)}`], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(file)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `checkin-history-${dateStamp}.csv`
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
 
   async function loadOlderRuns() {
     if (loadingMore || !hasMore || !allRuns.length) return
@@ -114,7 +130,13 @@ export function HistoryPanel({ runs, sites, hasMoreRuns, onOverview }: { runs: R
           <input type="date" value={date} onChange={(event) => setDate(event.target.value)} />
         </label>
       </div>
-      <div className="history-filter-summary"><span>显示 {shownCount} / {allRuns.length} 条已加载记录{hasMore ? ' · 还有更早记录' : ' · 已加载全部记录'}</span>{hasFilters && <button type="button" className="text-action" onClick={clearFilters}><X size={14} /> 清除筛选</button>}</div>
+      <div className="history-filter-summary">
+        <span>显示 {shownCount} / {allRuns.length} 条已加载记录{hasMore ? ' · 还有更早记录' : ' · 已加载全部记录'}</span>
+        <div className="history-summary-actions">
+          {shownCount > 0 && <button type="button" className="text-action" onClick={exportVisibleHistory}><Download size={14} /> 导出已加载结果 · {shownCount}</button>}
+          {hasFilters && <button type="button" className="text-action" onClick={clearFilters}><X size={14} /> 清除筛选</button>}
+        </div>
+      </div>
       {groups.length ? groups.map(([day, items]) => (
         <section className="history-day" key={day}>
           <div className="history-day-heading"><h2>{formatDateLong(items[0].startedAt)}</h2><span>{items.length} 条</span></div>

@@ -234,6 +234,20 @@ test('historical run rows display the stored pre-check-in balance', () => {
   assert.doesNotMatch(hidden, /35\.00/);
 });
 
+test('history privacy mode masks snapshots and warns that CSV remains unmasked', () => {
+  const run = {
+    id: 'history-private', siteId: site.id, siteName: site.name, status: 'success', message: '签到成功',
+    trigger: 'manual' as const, startedAt: '2026-12-17T01:30:00.000Z', finishedAt: '2026-12-17T01:30:01.000Z', day: '2026-12-17',
+    balanceBefore: { siteId: site.id, status: 'success' as const, message: '签到前余额', value: 35, currency: 'USD' as const, checkedAt: '2026-12-17T01:00:00.000Z' },
+  }
+  const markup = renderToStaticMarkup(createElement(HistoryPanel, {
+    runs: [run], sites: [site], hasMoreRuns: false, hideBalances: true, onOverview() {},
+  }));
+  assert.match(markup, /签到前余额 ••••/);
+  assert.match(markup, /CSV 仍包含余额/);
+  assert.doesNotMatch(markup, /35\.00/);
+});
+
 test('configured sites expose a clear safe link to open the provider directly', () => {
   const configured = renderToStaticMarkup(createElement(SiteCard, {
     site, busy: false, running: false, refreshingBalance: false,

@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CheckinBeforeBalance, ConfirmModal, CredentialsModal, RunRow, SiteCard } from '../src/client/components.tsx';
 import { buildHistoryCsv } from '../src/client/history-export.ts';
-import { BALANCE_STALE_AFTER_MS, canRefreshBalance, getBalanceDelta, intersectSitesById, isBalanceStale, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin } from '../src/client/site-state.ts';
+import { BALANCE_STALE_AFTER_MS, canRefreshBalance, getBalanceDelta, getBalanceSummary, intersectSitesById, isBalanceStale, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, supportsPasswordLogin } from '../src/client/site-state.ts';
 import { loginChallenges } from '../src/shared/checkin.ts';
 import { HistoryPanel } from '../src/client/HistoryPanel.tsx';
 import type { Site } from '../src/client/types.ts';
@@ -40,6 +40,21 @@ test('site cards display balances rounded to exactly two decimal places', () => 
   }
 });
 
+test('balance summary separates currencies and includes last known values with stale counts', () => {
+  const now = Date.parse('2026-12-20T12:00:00.000Z');
+  const summary = getBalanceSummary([
+    { ...site, id: 'usd-fresh', balance: { siteId: 'usd-fresh', status: 'success', message: '', value: 12.5, currency: 'USD', checkedAt: new Date(now - 1000).toISOString() } },
+    { ...site, id: 'usd-failed', balance: { siteId: 'usd-failed', status: 'needs_auth', message: '登录失效', value: 88, currency: 'USD', checkedAt: new Date(now - BALANCE_STALE_AFTER_MS - 1).toISOString(), lastSuccess: { value: 88, currency: 'USD', checkedAt: new Date(now - BALANCE_STALE_AFTER_MS - 1).toISOString() } } },
+    { ...site, id: 'quota', balance: { siteId: 'quota', status: 'success', message: '', value: 5000, currency: 'quota', checkedAt: new Date(now).toISOString() } },
+    { ...site, id: 'bookmark', mode: 'bookmark', balance: { siteId: 'bookmark', status: 'success', message: '', value: 900, currency: 'USD', checkedAt: new Date(now).toISOString() } },
+    { ...site, id: 'empty', balance: null },
+  ], now);
+  assert.deepEqual(summary, {
+    USD: { value: 100.5, count: 2, staleCount: 1 },
+    quota: { value: 5000, count: 1, staleCount: 0 },
+  });
+});
+
 test('check-in result keeps the balance captured before execution', () => {
   const markup = renderToStaticMarkup(createElement(CheckinBeforeBalance, {
     balance: { siteId: site.id, status: 'success', message: 'updated', value: 12.5, currency: 'USD', checkedAt: '2026-12-17T01:00:00.000Z' },
@@ -73,6 +88,25 @@ test('stale successful balances stay visible, show a refresh cue, and enter atte
   assert.match(markup, /需刷新余额/);
   assert.match(markup, /余额超过 24 小时未刷新/);
   assert.match(markup, /\$50\.00/);
+});
+
+test('a failed balance refresh keeps the last successful amount visible with its failure state', () => {
+  const markup = renderToStaticMarkup(createElement(SiteCard, {
+    site: {
+      ...site,
+      balance: {
+        siteId: site.id, status: 'needs_auth', message: '登录凭据已失效', value: null, currency: null,
+        checkedAt: '2026-12-20T03:00:00.000Z',
+        lastSuccess: { value: 88.25, currency: 'USD', checkedAt: '2026-12-19T03:00:00.000Z' },
+      },
+    },
+    busy: false, running: false, refreshingBalance: false,
+    onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
+  }));
+  assert.match(markup, /\$88\.25/);
+  assert.match(markup, /需要更新凭据/);
+  assert.match(markup, /上次成功于/);
+  assert.match(markup, /本次查询失败：登录凭据已失效/);
 });
 
 test('pre-check-in balances show quota units and explain failed lookups once', () => {

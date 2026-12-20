@@ -138,6 +138,26 @@ test('balance snapshots distinguish confirmed zero from missing data and retain 
   assert.equal((await runBalance(env, ownerSite.id, id, async () => { throw new Error('Cross-owner request'); })).status, 'needs_action');
 });
 
+test('a failed balance refresh retains its last successful snapshot and current error', async () => {
+  const site = await accountSite('retained-balance');
+  const success = await runBalance(env, site.id, 'owner', async () => ({
+    status: 'success', message: '余额已更新', value: 88.25, currency: 'USD',
+  }));
+  assert.equal(success.lastSuccess?.value, 88.25);
+  const failure = await runBalance(env, site.id, 'owner', async () => ({
+    status: 'needs_auth', message: '登录凭据已失效',
+  }));
+  assert.equal(failure.status, 'needs_auth');
+  assert.equal(failure.value, null);
+  assert.equal(failure.lastSuccess?.value, 88.25);
+  assert.equal(failure.lastSuccess?.checkedAt, success.checkedAt);
+  const dashboard = await getDashboard(env);
+  const balance = dashboard.sites.find((item) => item.id === site.id)?.balance;
+  assert.equal(balance?.status, 'needs_auth');
+  assert.equal(balance?.value, 88.25);
+  assert.deepEqual(balance?.lastSuccess, { value: 88.25, currency: 'USD', checkedAt: success.checkedAt });
+});
+
 test('check-in snapshots the preceding balance and keeps it on the site card data', async () => {
   const site = await accountSite('precheckin-balance');
   await env.DB.prepare('UPDATE sites SET mode = ?, adapter = ?, url = ?, checkin_config = NULL WHERE id = ?').bind('checkin', 'sub2api', 'https://xingchiapi.com', site.id).run();

@@ -182,27 +182,36 @@ export function SiteCard({
   const needsInteractiveVerification = requiresInteractiveVerification(site)
   const isDone = currentStatus === 'success' || currentStatus === 'already'
   const balance = site.balance
-  const hasBalance = balance?.status === 'success' && typeof balance.value === 'number' && Number.isFinite(balance.value) && balance.currency
-  const balanceIsStale = hasBalance && isBalanceStale(balance)
-  const checkinBalanceDelta = getBalanceDelta(balance, site.lastCheckinBalance)
+  const currentBalance = balance?.status === 'success' && typeof balance.value === 'number' && Number.isFinite(balance.value) && balance.currency
+    ? balance
+    : null
+  const hasCurrentBalance = currentBalance !== null
+  const displayBalance = currentBalance ?? (balance?.lastSuccess
+    ? { siteId: balance.siteId, status: 'success' as const, message: '上次成功查询', ...balance.lastSuccess }
+    : null)
+  const hasBalance = displayBalance !== null
+  const balanceIsStale = hasBalance && isBalanceStale(displayBalance)
+  const checkinBalanceDelta = currentBalance ? getBalanceDelta(currentBalance, site.lastCheckinBalance) : null
   const expiresAt = site.credentialExpiresAt ? Date.parse(site.credentialExpiresAt) : null
   const credentialExpired = expiresAt !== null && expiresAt <= Date.now()
   const cardStateClass = !site.enabled ? 'site-card--disabled' : attention ? 'site-card--attention' : queued ? 'site-card--queued' : isDone ? 'site-card--done' : ''
-  const balanceIsQuota = balance?.currency === 'quota'
+  const balanceIsQuota = displayBalance?.currency === 'quota'
   const balanceTitle = balanceIsQuota ? '原始额度' : '可用余额'
   const balanceState = refreshingBalance
     ? { label: '正在查询', tone: 'running' }
     : !balance
       ? { label: '尚未查询', tone: 'neutral' }
-      : hasBalance
-        ? balanceIsStale
-          ? { label: '需刷新余额', tone: 'warning' }
-          : { label: '余额已更新', tone: 'success' }
-        : balance.status === 'needs_auth'
-          ? { label: '需要更新凭据', tone: 'warning' }
-          : balance.status === 'needs_action'
-            ? { label: '需要手动处理', tone: 'warning' }
-            : { label: '最近查询失败', tone: 'danger' }
+      : balance.status === 'needs_auth'
+        ? { label: '需要更新凭据', tone: 'warning' }
+        : balance.status === 'needs_action'
+          ? { label: '需要手动处理', tone: 'warning' }
+          : balance.status === 'failed'
+            ? { label: '最近查询失败', tone: 'danger' }
+            : hasBalance
+              ? balanceIsStale
+                ? { label: '需刷新余额', tone: 'warning' }
+                : { label: '余额已更新', tone: 'success' }
+              : { label: '尚未查询', tone: 'neutral' }
 
   return (
     <article className={'site-card ' + cardStateClass + (selected ? ' site-card--selected' : '')} data-mode={site.mode} aria-label={site.name}>
@@ -272,23 +281,26 @@ export function SiteCard({
               </button>
             )}
           </div>
-          <strong className={hasBalance ? 'balance-value' : 'balance-placeholder'}>
+          <strong className={hasBalance ? `balance-value${balanceIsStale ? ' balance-value-stale' : ''}` : 'balance-placeholder'}>
             {hasBalance ? (
               <>
-                <span className="balance-number">{formatBalanceValue(balance.value!, balance.currency!)}</span>
+                <span className="balance-number">{formatBalanceValue(displayBalance.value!, displayBalance.currency!)}</span>
                 {balanceIsQuota && <span className="balance-unit">额度</span>}
               </>
             ) : '—'}
           </strong>
           <p className={balance && balance.status !== 'success' ? 'balance-detail balance-error' : 'balance-detail'}>
-            {refreshingBalance ? '正在查询余额…' : balance ? (hasBalance ? `更新于 ${formatDate(balance.checkedAt)}` : balance.message) : site.credentialConfigured ? '点击刷新获取当前余额' : '配置凭据后可查询余额'}
+            {refreshingBalance ? '正在查询余额…' : balance && balance.status !== 'success' && balance.lastSuccess
+              ? `上次成功于 ${formatDate(balance.lastSuccess.checkedAt)} · 本次查询失败：${balance.message}`
+              : balance ? (hasCurrentBalance ? `更新于 ${formatDate(balance.checkedAt)}` : balance.message)
+              : site.credentialConfigured ? '点击刷新获取当前余额' : '配置凭据后可查询余额'}
           </p>
-          {balanceIsQuota && <span className="balance-unit-note">单位按站点原始额度显示</span>}
-          {balance && !hasBalance && !refreshingBalance && <span className="balance-checked">查询于 {formatDate(balance.checkedAt)}</span>}
+          {displayBalance?.currency === 'quota' && <span className="balance-unit-note">单位按站点原始额度显示</span>}
+          {balance && !hasCurrentBalance && !refreshingBalance && !balance.lastSuccess && <span className="balance-checked">查询于 {formatDate(balance.checkedAt)}</span>}
           {site.mode !== 'account' && site.lastRunAt && <CheckinBeforeBalance balance={site.lastCheckinBalance} label="最近签到前余额" emptyLabel="尚未记录" />}
           {site.mode !== 'account' && checkinBalanceDelta !== null && hasBalance && (
             <p className={`checkin-balance-delta ${checkinBalanceDelta > 0 ? 'checkin-balance-delta-positive' : checkinBalanceDelta < 0 ? 'checkin-balance-delta-negative' : ''}`} title="这是当前余额与最近签到前快照的净变化，可能包含签到后的使用或调整。">
-              较最近签到前 {formatBalanceDelta(checkinBalanceDelta, balance.currency!)}
+              较最近签到前 {formatBalanceDelta(checkinBalanceDelta, currentBalance!.currency!)}
             </p>
           )}
         </div>

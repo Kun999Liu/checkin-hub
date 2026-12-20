@@ -103,7 +103,12 @@ export async function getDashboard(env: Env, ownerId = 'owner') {
         userId: site.user_id,
         credentialExpiresAt: site.credential_expires_at ?? null,
         balanceSupported: supportsBalance(site),
-        balance: balance ? { siteId: site.id, value: balance.value, currency: balance.currency, status: balance.status, message: balance.message, checkedAt: balance.checked_at } : null,
+        balance: balance ? {
+          siteId: site.id, value: balance.value, currency: balance.currency, status: balance.status, message: balance.message, checkedAt: balance.checked_at,
+          lastSuccess: typeof balance.value === 'number' && balance.currency && balance.checked_at
+            ? { value: balance.value, currency: balance.currency, checkedAt: balance.checked_at }
+            : null,
+        } : null,
         lastCheckinBalance: run ? presentBalanceBefore(run) : null,
         status,
         lastRunAt: run?.started_at ?? null,

@@ -24,18 +24,20 @@ import {
   ShieldCheck,
   Sparkles,
   Users,
+  Wallet,
   X,
 } from 'lucide-react'
 import { ApiError, api } from './api'
 import { AccountModal, UserManagement } from './accounts'
 import { HistoryPanel } from './HistoryPanel'
 import { ModelCheckModal } from './ModelCheckModal'
-import { canRefreshBalance, intersectSitesById, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, requiresPasswordLogin } from './site-state'
+import { canRefreshBalance, getBalanceSummary, intersectSitesById, isSiteComplete, needsSiteAttention, reconcileRunningBatchResults, requiresInteractiveVerification, requiresPasswordLogin } from './site-state'
 import {
   ConfirmModal,
   CheckinBeforeBalance,
   CredentialsModal,
   EmptyState,
+  formatBalanceValue,
   formatDateLong,
   RunRow,
   SiteCard,
@@ -214,14 +216,14 @@ function MetricCard({
   onClick,
 }: {
   label: string
-  value: number
+  value: number | string
   detail: string
   icon: typeof Activity
   tone: string
   onClick: () => void
 }) {
   return (
-    <button type="button" className={`metric-card metric-card--${tone}`} onClick={onClick}>
+    <button type="button" className={`metric-card metric-card--${tone}${typeof value === 'string' ? ' metric-card--summary' : ''}`} onClick={onClick}>
       <span className={`metric-icon metric-${tone}`}><Icon size={18} /></span>
       <span className="metric-copy">
         <span>{label}</span>
@@ -430,6 +432,7 @@ function App() {
   const blockedAutomationCount = sites.filter((site) => site.enabled && site.autoEnabled && isCheckinSite(site)
     && requiresInteractiveVerification(site)).length
   const enabledCheckinCount = sites.filter((site) => site.enabled && isCheckinSite(site)).length
+  const balanceSummary = getBalanceSummary(sites)
   const balanceSites = sites.filter(canRefreshBalance)
   const runs = dashboard?.runs ?? []
   const actionBusy = busyAction !== null
@@ -902,6 +905,8 @@ function App() {
           </section>
 
           <div className="metrics-grid">
+            <MetricCard label="已知美元余额" value={balanceSummary.USD.count ? formatBalanceValue(balanceSummary.USD.value, 'USD') : '—'} detail={balanceSummary.USD.count ? `${balanceSummary.USD.count} 个账户 · ${balanceSummary.USD.staleCount} 个需刷新` : '暂无成功查询记录'} icon={Wallet} tone="green" onClick={() => { setFilter('all'); setSearch('') }} />
+            <MetricCard label="已知原始额度" value={balanceSummary.quota.count ? formatBalanceValue(balanceSummary.quota.value, 'quota') : '—'} detail={balanceSummary.quota.count ? `${balanceSummary.quota.count} 个账户 · ${balanceSummary.quota.staleCount} 个需刷新` : '暂无成功查询记录'} icon={Wallet} tone="blue" onClick={() => { setFilter('all'); setSearch('') }} />
             <MetricCard label="已添加网站" value={sites.length} detail="查看全部网站" icon={LayoutDashboard} tone="blue" onClick={() => { setFilter('all'); setSearch('') }} />
             <MetricCard label="今日已完成" value={completedToday} detail="查看完成站点" icon={CheckCheck} tone="green" onClick={() => { setFilter('completed'); setSearch('') }} />
             <MetricCard label="需要关注" value={needsAttention} detail="查看待处理事项" icon={AlertTriangle} tone="amber" onClick={() => { setFilter('attention'); setSearch('') }} />

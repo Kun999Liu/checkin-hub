@@ -36,6 +36,11 @@ export interface Balance {
   value: number | null
   currency: 'USD' | 'quota' | null
   checkedAt: string
+  lastSuccess?: {
+    value: number
+    currency: 'USD' | 'quota'
+    checkedAt: string
+  } | null
 }
 
 export interface Run {

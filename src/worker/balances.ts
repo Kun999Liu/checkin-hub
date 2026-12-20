@@ -77,10 +77,20 @@ export async function runBalance(
       'INSERT INTO site_balances(site_id, owner_id, value, currency, status, message, checked_at) '
       + 'SELECT id, owner_id, ?, ?, ?, ?, ? FROM sites WHERE id = ? AND owner_id = ? AND enabled = 1 AND credential IS ? AND url = ? AND adapter = ? AND mode = ? AND checkin_config IS ? '
       + 'AND EXISTS (SELECT 1 FROM execution_locks WHERE site_id = sites.id AND token = ? AND expires_at > ?) '
-      + 'ON CONFLICT(site_id) DO UPDATE SET owner_id = excluded.owner_id, value = excluded.value, currency = excluded.currency, status = excluded.status, message = excluded.message, checked_at = excluded.checked_at',
-    ).bind(value.value, value.currency, value.status, value.message, value.checkedAt, siteId, ownerId, currentCiphertext, fresh.url, fresh.adapter, fresh.mode, fresh.checkin_config ?? null, token, Date.now()).run();
+      + 'ON CONFLICT(site_id) DO UPDATE SET owner_id = excluded.owner_id, status = excluded.status, message = excluded.message, '
+      + 'value = CASE WHEN excluded.status = ? THEN excluded.value ELSE site_balances.value END, '
+      + 'currency = CASE WHEN excluded.status = ? THEN excluded.currency ELSE site_balances.currency END, '
+      + 'checked_at = CASE WHEN excluded.status = ? THEN excluded.checked_at ELSE site_balances.checked_at END',
+    ).bind(value.value, value.currency, value.status, value.message, value.checkedAt,
+      siteId, ownerId, currentCiphertext, fresh.url, fresh.adapter, fresh.mode, fresh.checkin_config ?? null, token, Date.now(),
+      'success', 'success', 'success').run();
     if (!saved.meta.changes) return snapshot({ status: 'needs_action', message: '网站授权或执行状态已变化，请重新刷新余额' });
-    return value;
+    const persisted = await env.DB.prepare('SELECT value, currency, checked_at FROM site_balances WHERE site_id = ? AND owner_id = ?')
+      .bind(siteId, ownerId).first<Pick<import('./types').BalanceRow, 'value' | 'currency' | 'checked_at'>>();
+    const lastSuccess = typeof persisted?.value === 'number' && persisted.currency && persisted.checked_at
+      ? { value: persisted.value, currency: persisted.currency, checkedAt: persisted.checked_at }
+      : null;
+    return { ...value, lastSuccess };
   } finally {
     if (!checkin) await env.DB.prepare('DELETE FROM execution_locks WHERE site_id = ? AND token = ?').bind(siteId, token).run();
   }

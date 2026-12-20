@@ -35,7 +35,7 @@ KeyRuo 的公开 Dashboard 使用 `claimed_today`、领取后返回 `status`，�
 
 sub.kunsubapi.com 的公开客户端使用 `auth_token`、`refresh_token` 和 Bearer 认证，用户 Dashboard 与兑换页未观察到签到调用，尚不能确认网站提供签到功能。[KunSubAPI 客户端](https://sub.kunsubapi.com/assets/index-lIhntN2u.js)。
 
-Sub2API 账户余额使用 GET `/api/v1/auth/me`，要求 `code` 为 0，且 `data.balance` 为有限数字，单位为美元。New API 使用 GET `/api/user/self`，要求 `success` 为 true，且 `data.quota` 为有限数字，并查询同源公开 `/api/status`。其配置明确以美元显示、且 `quota_per_unit` 为有限正数时，按 `quota / quota_per_unit` 换算美元。其他显示模式或公开配置不可用时保留原始额度。AgentRouter 的公开配置为 `quota_per_unit=500000`、`display_in_currency=true`。缺少余额字段的响应视为查询失败。
+Sub2API 账户余额使用 GET `/api/v1/auth/me`，要求 `code` 为 0，且 `data.balance` 为有限数字，单位为美元。New API 使用 GET `/api/user/self`，要求 `success` 为 true，且 `data.quota` 为有限数字，并查询同源公开 `/api/status`。其配置明确以美元显示、且 `quota_per_unit` 为有限正数时，按 `quota / quota_per_unit` 换算美元。其他显示模式或公开配置不可用时保留原始额度。AgentRouter 的公开配置为 `quota_per_unit=500000`、`display_in_currency=true`。缺少余额字段的响应视为查询失败，界面显示最近一次成功余额和当前查询错误，原始历史快照仅在更换凭据或网站配置时清除。
 
 ## 账号密码登录（2026-12-17 复核）
 

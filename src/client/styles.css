@@ -266,6 +266,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .balance-placeholder { color: #9aaaaa; }
 .balance-detail { margin: 4px 0 0; color: #819698; font-size: 10px; line-height: 1.5; }
 .balance-error { color: #a56f30; }
+.balance-value-stale { color: #8b7450; }
 .balance-checked { display: block; margin-top: 3px; color: #98a6a6; font-size: 10px; }
 .credential-expiry { display: flex; align-items: flex-start; gap: 4px; margin: -2px 0 11px; color: #8b9b9d; font-size: 10px; line-height: 1.5; }
 .credential-expiry svg { flex: 0 0 auto; margin-top: 1px; }
@@ -1210,6 +1211,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .metric-copy { display: grid; grid-template-columns: 1fr; gap: 1px; min-width: 0; }
 .metric-copy > span { grid-column: auto; color: #586f6b; font-size: 11px; font-weight: 620; white-space: nowrap; }
 .metric-copy strong { color: #153631; font-size: 30px; line-height: 1.08; font-weight: 700; letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
+.metric-card--summary .metric-copy strong { font-size: clamp(14px, 1.8vw, 24px); letter-spacing: -.03em; }
 .metric-copy small {
   display: block;
   justify-self: start;
@@ -1497,6 +1499,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .balance-unit { color: #4b766c; font-size: 13.5px; }
 .site-card--attention .balance-value { color: #154a42; }
 .site-card--disabled .balance-value, .site-card--disabled .balance-placeholder { color: #879893; }
+.site-card-balance .balance-value-stale { color: #8b7450; }
 .balance-detail { margin-top: 5px; color: #6f837e; font-size: 10px; line-height: 1.45; }
 .balance-unit-note { margin-top: 5px; color: #607972; font-size: 10px; }
 .balance-checked { font-size: 10px; }

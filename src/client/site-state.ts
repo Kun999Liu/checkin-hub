@@ -9,6 +9,26 @@ export function isBalanceStale(balance: Balance | null, now = Date.now()) {
   return !Number.isFinite(checkedAt) || now - checkedAt > BALANCE_STALE_AFTER_MS
 }
 
+export function getBalanceSummary(sites: Site[], now = Date.now()) {
+  const totals = {
+    USD: { value: 0, count: 0, staleCount: 0 },
+    quota: { value: 0, count: 0, staleCount: 0 },
+  }
+  for (const site of sites) {
+    if (!site.balanceSupported || site.mode === 'bookmark') continue
+    const balance = site.balance
+    const lastSuccess = balance?.lastSuccess ?? (balance?.status === 'success' && typeof balance.value === 'number' && balance.currency
+      ? { value: balance.value, currency: balance.currency, checkedAt: balance.checkedAt }
+      : null)
+    if (!lastSuccess || !Number.isFinite(lastSuccess.value)) continue
+    const total = totals[lastSuccess.currency]
+    total.value += lastSuccess.value
+    total.count += 1
+    if (isBalanceStale({ siteId: site.id, status: 'success', message: '', ...lastSuccess }, now)) total.staleCount += 1
+  }
+  return totals
+}
+
 export function intersectSitesById(orderedSites: Site[], eligibleSites: Site[]) {
   const eligibleIds = new Set(eligibleSites.map((site) => site.id))
   return orderedSites.filter((site) => eligibleIds.has(site.id))

@@ -95,6 +95,12 @@ export interface BalanceRow {
   checked_at: string;
 }
 
+export interface BalanceLastSuccess {
+  value: number;
+  currency: 'USD' | 'quota';
+  checkedAt: string;
+}
+
 export interface BalanceSnapshot {
   siteId: string;
   value: number | null;
@@ -102,6 +108,7 @@ export interface BalanceSnapshot {
   status: BalanceResult['status'];
   message: string;
   checkedAt: string;
+  lastSuccess?: BalanceLastSuccess | null;
 }
 
 export type Requester = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;

@@ -63,9 +63,14 @@ function formatBalanceDelta(delta: number, currency: 'USD' | 'quota') {
   return (delta > 0 ? '+' : '') + formatBalanceWithUnit(delta, currency)
 }
 
-export function CheckinBeforeBalance({ balance, label = '签到前余额', emptyLabel = '未能获取' }: { balance: Balance | null; label?: string; emptyLabel?: string }) {
-  const detail = balance?.status === 'success' && typeof balance.value === 'number' && balance.currency
-    ? formatBalanceWithUnit(balance.value, balance.currency) + ' · 更新于 ' + formatDate(balance.checkedAt)
+export function CheckinBeforeBalance({ balance, label = '签到前余额', emptyLabel = '未能获取', hideBalances = false }: { balance: Balance | null; label?: string; emptyLabel?: string; hideBalances?: boolean }) {
+  const lastSuccess = balance?.lastSuccess ?? (balance?.status === 'success' && typeof balance.value === 'number' && balance.currency
+    ? { value: balance.value, currency: balance.currency, checkedAt: balance.checkedAt }
+    : null)
+  const detail = hideBalances && lastSuccess
+    ? '•••• · 最近成功于 ' + formatDate(lastSuccess.checkedAt)
+    : balance?.status === 'success' && typeof balance.value === 'number' && balance.currency
+      ? formatBalanceWithUnit(balance.value, balance.currency) + ' · 更新于 ' + formatDate(balance.checkedAt)
     : balance
       ? (balance.message.replace(/^签到前余额[：:\s]*/, '') || emptyLabel) + (balance.checkedAt ? ' · 查询于 ' + formatDate(balance.checkedAt) : '')
       : emptyLabel
@@ -158,6 +163,7 @@ export function SiteCard({
   onDelete,
   onToggleEnabled,
   onToggleSelection,
+  hideBalances = false,
 }: {
   site: Site
   busy: boolean
@@ -172,6 +178,7 @@ export function SiteCard({
   onDelete: (site: Site) => void
   onToggleEnabled: (site: Site) => void
   onToggleSelection?: (site: Site) => void
+  hideBalances?: boolean
 }) {
   const Icon = site.credentialKind === 'cookie' ? Cookie : KeyRound
   const adapterLabel = siteProtocolLabel(site)
@@ -284,8 +291,8 @@ export function SiteCard({
           <strong className={hasBalance ? `balance-value${balanceIsStale ? ' balance-value-stale' : ''}` : 'balance-placeholder'}>
             {hasBalance ? (
               <>
-                <span className="balance-number">{formatBalanceValue(displayBalance.value!, displayBalance.currency!)}</span>
-                {balanceIsQuota && <span className="balance-unit">额度</span>}
+                <span className="balance-number">{hideBalances ? '••••' : formatBalanceValue(displayBalance.value!, displayBalance.currency!)}</span>
+                {balanceIsQuota && !hideBalances && <span className="balance-unit">额度</span>}
               </>
             ) : '—'}
           </strong>
@@ -297,10 +304,10 @@ export function SiteCard({
           </p>
           {displayBalance?.currency === 'quota' && <span className="balance-unit-note">单位按站点原始额度显示</span>}
           {balance && !hasCurrentBalance && !refreshingBalance && !balance.lastSuccess && <span className="balance-checked">查询于 {formatDate(balance.checkedAt)}</span>}
-          {site.mode !== 'account' && site.lastRunAt && <CheckinBeforeBalance balance={site.lastCheckinBalance} label="最近签到前余额" emptyLabel="尚未记录" />}
+          {site.mode !== 'account' && site.lastRunAt && <CheckinBeforeBalance balance={site.lastCheckinBalance} label="最近签到前余额" emptyLabel="尚未记录" hideBalances={hideBalances} />}
           {site.mode !== 'account' && checkinBalanceDelta !== null && hasBalance && (
             <p className={`checkin-balance-delta ${checkinBalanceDelta > 0 ? 'checkin-balance-delta-positive' : checkinBalanceDelta < 0 ? 'checkin-balance-delta-negative' : ''}`} title="这是当前余额与最近签到前快照的净变化，可能包含签到后的使用或调整。">
-              较最近签到前 {formatBalanceDelta(checkinBalanceDelta, currentBalance!.currency!)}
+              {hideBalances ? '较最近签到前金额已隐藏' : `较最近签到前 ${formatBalanceDelta(checkinBalanceDelta, currentBalance!.currency!)}`}
             </p>
           )}
         </div>
@@ -792,7 +799,7 @@ export function ConfirmModal({
   )
 }
 
-export function RunRow({ run }: { run: Run }) {
+export function RunRow({ run, hideBalances = false }: { run: Run; hideBalances?: boolean }) {
   const when = formatDate(run.startedAt)
   return (
     <div className="run-row">
@@ -802,7 +809,7 @@ export function RunRow({ run }: { run: Run }) {
       <div className="run-row-main">
         <div className="run-row-title"><strong>{run.siteName}</strong><StatusPill status={run.status} /></div>
         <p>{run.message}</p>
-        {run.balanceBefore && <CheckinBeforeBalance balance={run.balanceBefore} label="签到前余额" />}
+        {run.balanceBefore && <CheckinBeforeBalance balance={run.balanceBefore} label="签到前余额" hideBalances={hideBalances} />}
         <span className="run-row-meta">{when} <span aria-hidden="true">·</span> {run.trigger === 'scheduled' ? '自动任务' : '手动运行'}</span>
       </div>
     </div>

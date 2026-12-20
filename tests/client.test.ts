@@ -61,6 +61,23 @@ test('check-in result keeps the balance captured before execution', () => {
   }));
   assert.match(markup, /签到前余额 \$12\.50/);
   assert.match(markup, /更新于/);
+  const hidden = renderToStaticMarkup(createElement(CheckinBeforeBalance, {
+    balance: { siteId: site.id, status: 'success', message: 'updated', value: 12.5, currency: 'USD', checkedAt: '2026-12-17T01:00:00.000Z' },
+    hideBalances: true,
+  }));
+  assert.match(hidden, /签到前余额 ••••/);
+  assert.doesNotMatch(hidden, /12\.50/);
+  const hiddenStale = renderToStaticMarkup(createElement(CheckinBeforeBalance, {
+    balance: {
+      siteId: site.id, status: 'needs_auth', message: '登录凭据已失效', value: null, currency: null,
+      checkedAt: '2026-12-17T02:00:00.000Z',
+      lastSuccess: { value: 87.65, currency: 'USD', checkedAt: '2026-12-17T01:00:00.000Z' },
+    },
+    hideBalances: true,
+  }));
+  assert.match(hiddenStale, /签到前余额 ••••/);
+  assert.match(hiddenStale, /最近成功于/);
+  assert.doesNotMatch(hiddenStale, /87\.65/);
   const unavailable = renderToStaticMarkup(createElement(CheckinBeforeBalance, { balance: null }));
   assert.match(unavailable, /签到前余额 未能获取/);
   const verificationRequired = renderToStaticMarkup(createElement(CheckinBeforeBalance, {
@@ -107,6 +124,23 @@ test('a failed balance refresh keeps the last successful amount visible with its
   assert.match(markup, /需要更新凭据/);
   assert.match(markup, /上次成功于/);
   assert.match(markup, /本次查询失败：登录凭据已失效/);
+});
+
+test('site card privacy mode masks current and pre-check-in amounts', () => {
+  const markup = renderToStaticMarkup(createElement(SiteCard, {
+    site: {
+      ...site,
+      mode: 'checkin',
+      lastRunAt: '2026-12-20T03:00:00.000Z',
+      balance: { siteId: site.id, status: 'success', message: 'updated', value: 88.25, currency: 'USD', checkedAt: '2026-12-20T03:00:00.000Z' },
+      lastCheckinBalance: { siteId: site.id, status: 'success', message: 'captured', value: 75, currency: 'USD', checkedAt: '2026-12-20T02:59:00.000Z' },
+    },
+    busy: false, running: false, refreshingBalance: false, hideBalances: true,
+    onCheckin() {}, onRefreshBalance() {}, onEdit() {}, onCredentials() {}, onDelete() {}, onToggleEnabled() {},
+  }));
+  assert.equal(markup.match(/••••/g)?.length, 2);
+  assert.doesNotMatch(markup, /88\.25|75\.00|13\.25/);
+  assert.match(markup, /较最近签到前金额已隐藏/);
 });
 
 test('pre-check-in balances show quota units and explain failed lookups once', () => {
@@ -188,14 +222,16 @@ test('balance changes distinguish small movements from an unchanged balance', ()
 });
 
 test('historical run rows display the stored pre-check-in balance', () => {
-  const markup = renderToStaticMarkup(createElement(RunRow, {
-    run: {
-      id: 'history-balance', siteId: site.id, siteName: site.name, status: 'success', message: '签到成功',
-      trigger: 'manual', startedAt: '2026-12-17T01:30:00.000Z', finishedAt: '2026-12-17T01:30:01.000Z', day: '2026-12-17',
-      balanceBefore: { siteId: site.id, status: 'success', message: '签到前余额', value: 35, currency: 'USD', checkedAt: '2026-12-17T01:00:00.000Z' },
-    },
-  }));
+  const run = {
+    id: 'history-balance', siteId: site.id, siteName: site.name, status: 'success', message: '签到成功',
+    trigger: 'manual' as const, startedAt: '2026-12-17T01:30:00.000Z', finishedAt: '2026-12-17T01:30:01.000Z', day: '2026-12-17',
+    balanceBefore: { siteId: site.id, status: 'success' as const, message: '签到前余额', value: 35, currency: 'USD' as const, checkedAt: '2026-12-17T01:00:00.000Z' },
+  }
+  const markup = renderToStaticMarkup(createElement(RunRow, { run }));
   assert.match(markup, /签到前余额 \$35\.00/);
+  const hidden = renderToStaticMarkup(createElement(RunRow, { run, hideBalances: true }));
+  assert.match(hidden, /签到前余额 ••••/);
+  assert.doesNotMatch(hidden, /35\.00/);
 });
 
 test('configured sites expose a clear safe link to open the provider directly', () => {

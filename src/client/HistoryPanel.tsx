@@ -5,7 +5,7 @@ import { api } from './api'
 import { buildHistoryCsv } from './history-export'
 import type { Run, Site } from './types'
 
-export function HistoryPanel({ runs, sites, hasMoreRuns, onOverview }: { runs: Run[]; sites: Site[]; hasMoreRuns: boolean; onOverview: () => void }) {
+export function HistoryPanel({ runs, sites, hasMoreRuns, onOverview, hideBalances = false }: { runs: Run[]; sites: Site[]; hasMoreRuns: boolean; onOverview: () => void; hideBalances?: boolean }) {
   const [allRuns, setAllRuns] = useState(runs)
   const [hasMore, setHasMore] = useState(hasMoreRuns)
   const [loadedOlderPage, setLoadedOlderPage] = useState(false)
@@ -135,7 +135,8 @@ export function HistoryPanel({ runs, sites, hasMoreRuns, onOverview }: { runs: R
       <div className="history-filter-summary">
         <span>显示 {shownCount} / {allRuns.length} 条已加载记录{hasMore ? ' · 还有更早记录' : ' · 已加载全部记录'}</span>
         <div className="history-summary-actions">
-          {shownCount > 0 && <button type="button" className="text-action" onClick={exportVisibleHistory}><Download size={14} /> 导出已加载结果 · {shownCount}</button>}
+          {shownCount > 0 && <button type="button" className="text-action" onClick={exportVisibleHistory} title="隐私显示只遮蔽页面；导出的 CSV 仍包含余额快照"><Download size={14} /> 导出已加载结果 · {shownCount}</button>}
+          {hideBalances && shownCount > 0 && <span className="history-privacy-export-note">CSV 仍包含余额</span>}
           {hasFilters && <button type="button" className="text-action" onClick={clearFilters}><X size={14} /> 清除筛选</button>}
         </div>
       </div>
@@ -143,7 +144,7 @@ export function HistoryPanel({ runs, sites, hasMoreRuns, onOverview }: { runs: R
       {groups.length ? groups.map(([day, items]) => (
         <section className="history-day" key={day}>
           <div className="history-day-heading"><h2>{formatDateLong(items[0].startedAt)}</h2><span>{items.length} 条</span></div>
-          <div className="history-list">{items.map((run) => <RunRow key={run.id} run={run} />)}</div>
+          <div className="history-list">{items.map((run) => <RunRow key={run.id} run={run} hideBalances={hideBalances} />)}</div>
         </section>
       )) : <EmptyState icon={<Search size={22} />} title="没有匹配的运行记录" body={hasMore ? '可以调整筛选条件，或继续加载更早记录。' : '可以调整网站、结果、触发方式或日期。'} action={<button type="button" className="button button-outline" onClick={clearFilters}>清除筛选</button>} />}
       {loadError && <p className="history-load-error" role="alert">{loadError}</p>}

@@ -9,6 +9,8 @@ import {
   CircleHelp,
   Clock3,
   Cpu,
+  Eye,
+  EyeOff,
   ExternalLink,
   KeyRound,
   LayoutDashboard,
@@ -75,6 +77,16 @@ const navItems: { id: Section; label: string; icon: typeof LayoutDashboard }[] =
   { id: 'automation', label: '自动任务', icon: CalendarClock },
   { id: 'users', label: '用户管理', icon: Users },
 ]
+
+const balancePrivacyKey = 'checkin-hub.hide-balances'
+
+function readBalancePrivacy() {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage.getItem(balancePrivacyKey) === 'true'
+  } catch {
+    return false
+  }
+}
 
 const filterItems: { id: SiteFilter; label: string }[] = [
   { id: 'all', label: '全部网站' },
@@ -244,6 +256,7 @@ function App() {
   const [section, setSection] = useState<Section>('overview')
   const [filter, setFilter] = useState<SiteFilter>('all')
   const [search, setSearch] = useState('')
+  const [hideBalances, setHideBalances] = useState(readBalancePrivacy)
   const [siteSort, setSiteSort] = useState('default')
   const [selectedSiteIds, setSelectedSiteIds] = useState<string[]>([])
   const [batchRun, setBatchRun] = useState<BatchRun | null>(null)
@@ -403,6 +416,14 @@ function App() {
     const timer = window.setTimeout(() => setNotice(''), 7000)
     return () => window.clearTimeout(timer)
   }, [notice])
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(balancePrivacyKey, String(hideBalances))
+    } catch {
+      return
+    }
+  }, [hideBalances])
 
   const sites = dashboard?.sites ?? []
   const visibleSites = useMemo(() => {
@@ -905,8 +926,8 @@ function App() {
           </section>
 
           <div className="metrics-grid">
-            <MetricCard label="已知美元余额" value={balanceSummary.USD.count ? formatBalanceValue(balanceSummary.USD.value, 'USD') : '—'} detail={balanceSummary.USD.count ? `${balanceSummary.USD.count} 个账户 · ${balanceSummary.USD.staleCount} 个需刷新` : '暂无成功查询记录'} icon={Wallet} tone="green" onClick={() => { setFilter('all'); setSearch('') }} />
-            <MetricCard label="已知原始额度" value={balanceSummary.quota.count ? formatBalanceValue(balanceSummary.quota.value, 'quota') : '—'} detail={balanceSummary.quota.count ? `${balanceSummary.quota.count} 个账户 · ${balanceSummary.quota.staleCount} 个需刷新` : '暂无成功查询记录'} icon={Wallet} tone="blue" onClick={() => { setFilter('all'); setSearch('') }} />
+            <MetricCard label="已知美元余额" value={balanceSummary.USD.count ? (hideBalances ? '••••' : formatBalanceValue(balanceSummary.USD.value, 'USD')) : '—'} detail={balanceSummary.USD.count ? `${balanceSummary.USD.count} 个账户 · ${balanceSummary.USD.staleCount} 个需刷新` : '暂无成功查询记录'} icon={Wallet} tone="green" onClick={() => { setFilter('all'); setSearch('') }} />
+            <MetricCard label="已知原始额度" value={balanceSummary.quota.count ? (hideBalances ? '••••' : formatBalanceValue(balanceSummary.quota.value, 'quota')) : '—'} detail={balanceSummary.quota.count ? `${balanceSummary.quota.count} 个账户 · ${balanceSummary.quota.staleCount} 个需刷新` : '暂无成功查询记录'} icon={Wallet} tone="blue" onClick={() => { setFilter('all'); setSearch('') }} />
             <MetricCard label="已添加网站" value={sites.length} detail="查看全部网站" icon={LayoutDashboard} tone="blue" onClick={() => { setFilter('all'); setSearch('') }} />
             <MetricCard label="今日已完成" value={completedToday} detail="查看完成站点" icon={CheckCheck} tone="green" onClick={() => { setFilter('completed'); setSearch('') }} />
             <MetricCard label="需要关注" value={needsAttention} detail="查看待处理事项" icon={AlertTriangle} tone="amber" onClick={() => { setFilter('attention'); setSearch('') }} />
@@ -930,7 +951,7 @@ function App() {
                     <div>
                       <strong>{site?.name ?? '网站已移除'}</strong>
                       <p>{result?.message ?? '请查看运行记录核实状态'}</p>
-                      {site?.balanceSupported && <CheckinBeforeBalance balance={result?.balanceBefore ?? null} emptyLabel={result?.status === 'running' ? '等待查询结果' : '尚未记录'} />}
+                      {site?.balanceSupported && <CheckinBeforeBalance balance={result?.balanceBefore ?? null} emptyLabel={result?.status === 'running' ? '等待查询结果' : '尚未记录'} hideBalances={hideBalances} />}
                     </div>
                     <StatusPill status={result?.status ?? (busyAction?.startsWith('checkin') ? (site?.status === 'running' ? 'running' : '等待结果') : 'needs_action')} />
                     {site && result?.status === 'failed' && (
@@ -1027,6 +1048,7 @@ function App() {
                   running={site.enabled && isCheckinSite(site) && busyAction === 'checkin:' + site.id}
                   queued={Boolean(batchRun?.scope !== 'single' && busyAction?.startsWith('checkin') && batchRun?.siteIds.includes(site.id) && site.status !== 'running' && !settledBatchIds.has(site.id))}
                   refreshingBalance={refreshingSiteIds.includes(site.id)}
+                  hideBalances={hideBalances}
                   onCheckin={(selected) => void runCheckin({ site: selected })}
                   onRefreshBalance={(selected) => void refreshBalances([selected], 'single')}
                   onEdit={(selected) => setDialog({ type: 'site', site: selected })}
@@ -1058,7 +1080,7 @@ function App() {
               <div><span className="section-kicker">运行动态</span><h2>最近运行</h2></div>
               <button type="button" className="text-action view-all-action" onClick={() => setSection('history')}>查看全部 <ChevronRight size={15} /></button>
             </div>
-            <div className="recent-run-list">{runs.slice(0, 3).map((run) => <RunRow key={run.id} run={run} />)}</div>
+            <div className="recent-run-list">{runs.slice(0, 3).map((run) => <RunRow key={run.id} run={run} hideBalances={hideBalances} />)}</div>
           </section>
         )}
       </>
@@ -1066,7 +1088,7 @@ function App() {
   }
 
   function renderHistory() {
-    return <HistoryPanel key={dashboard!.ownerId} runs={runs} sites={sites} hasMoreRuns={dashboard!.runHistory.hasMore} onOverview={() => setSection('overview')} />
+    return <HistoryPanel key={dashboard!.ownerId} runs={runs} sites={sites} hasMoreRuns={dashboard!.runHistory.hasMore} onOverview={() => setSection('overview')} hideBalances={hideBalances} />
   }
 
   function renderAutomation() {
@@ -1245,13 +1267,18 @@ function App() {
             <h1>{title}</h1>
             <p>{subtitle}</p>
           </div>
-          {section === 'overview' && (
-            <div className="overview-header-actions">
+          {(section === 'overview' || section === 'history') && (
+            <div className={`overview-header-actions ${section === 'history' ? 'history-header-actions' : ''}`}>
+              <button type="button" className="button button-outline header-privacy" onClick={() => setHideBalances((hidden) => !hidden)} aria-label={hideBalances ? '显示余额' : '隐藏余额'} aria-pressed={hideBalances} title={hideBalances ? '点击显示账户余额' : '点击隐藏账户余额'}>
+                {hideBalances ? <Eye size={15} /> : <EyeOff size={15} />}{hideBalances ? '显示余额' : '隐藏余额'}
+              </button>
+              {section === 'overview' && <>
               <button type="button" className="button button-outline header-balance" onClick={() => void refreshBalances(balanceSites, 'all')} disabled={actionBusy || !balanceSites.length} title={`刷新全部 ${balanceSites.length} 个可查询网站，不受筛选影响`}>
                 <RefreshCw size={15} className={busyAction === 'balance:all' ? 'spin' : undefined} />刷新余额
               </button>
               <button type="button" className="button button-outline header-model-check" onClick={() => setDialog({ type: 'model-check' })} disabled={actionBusy}><Cpu size={15} />模型检测</button>
               <button type="button" className="button button-primary header-add" onClick={() => setDialog({ type: 'site', site: null })} disabled={actionBusy}><Plus size={16} /> 添加网站</button>
+              </>}
             </div>
           )}
         </header>
